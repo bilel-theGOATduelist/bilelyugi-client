@@ -21,7 +21,7 @@ index 63ee19d8..3472ef32 100644
  	uint32_t chain_code;
  	uint32_t alias;
 diff --git a/gframe/client_field.cpp b/gframe/client_field.cpp
-index e876bf9c..02bfe1e3 100644
+index e876bf9c..9fb09083 100644
 --- a/gframe/client_field.cpp
 +++ b/gframe/client_field.cpp
 @@ -45,8 +45,8 @@ ClientField::ClientField() {
@@ -53,7 +53,7 @@ index e876bf9c..02bfe1e3 100644
 +//BILEL&&YUGI Stage B: uniform scale of the rotation part of a card transform (hand cards, see Game::HandScale)
 +void ScaleHandTransform(irr::core::matrix4& m) {
 +	for(int i : { 0, 1, 2, 4, 5, 6, 8, 9, 10 })
-+		m[i] *= mainGame->HandScale();
++		m[i] *= mainGame->HandScale() * mainGame->HandDepthScale();
 +}
  static void getCardScreenCoordinates(ClientCard* pcard) {
  	irr::core::matrix4 trans = mainGame->camera->getProjectionMatrix();
@@ -104,7 +104,7 @@ index e876bf9c..02bfe1e3 100644
  	} else {
  		auto ShouldCardShow = [pcard] {
  			return pcard->code && (!mainGame->dInfo.isReplay || !gGameConfig->hideHandsInReplays || pcard->is_public || pcard->is_hovered);
-@@ -941,9 +967,29 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+@@ -941,9 +967,30 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
  		} else if(!gGameConfig->topdown_view)
  			*r = handfaceup;
  	}
@@ -112,9 +112,10 @@ index e876bf9c..02bfe1e3 100644
 +	if(pcard->location == LOCATION_HAND) {
 +		const auto c = getPosition();
 +		const auto c0 = getBasePosition();
-+		t->X = c.X + (t->X - c0.X) * mainGame->HandScale();
-+		t->Y = c.Y + (t->Y - c0.Y);
-+		t->Z = c.Z + (t->Z - c0.Z);
++		const float ds = mainGame->HandDepthScale();
++		t->X = c.X + (t->X - c0.X) * mainGame->HandScale() * ds;
++		t->Y = c.Y + (t->Y - c0.Y) * ds;
++		t->Z = c.Z + (t->Z - c0.Z) * ds;
 +		//the card grows / shrinks about its centre: keep the edge of the screen side where it was (my hand: bottom edge, opponent's hand: top edge),
 +		//and push the opponent's hand up so that only a strip of it shows when the board is zoomed in
 +		{
@@ -123,7 +124,7 @@ index e876bf9c..02bfe1e3 100644
 +			const auto sup = fwd.crossProduct(right).normalize();
 +			const float grow = (mainGame->HandScale() - 1.0f) * 0.725f;
 +			const float shift = (pcard->controler == 0) ? std::max(grow, 0.0f) : (-std::max(grow, 0.0f) + mainGame->HandPeek() * 2.6f);
-+			*t += sup * shift;
++			*t += sup * (shift * ds);
 +		}
 +	}
  	if(setTrans) {
@@ -188,7 +189,7 @@ index 74630b1d..c29f55bf 100644
  //Options
  #define DUEL_TEST_MODE         0x01
 diff --git a/gframe/drawing.cpp b/gframe/drawing.cpp
-index 918406c7..097b7dac 100644
+index 918406c7..81b1994a 100644
 --- a/gframe/drawing.cpp
 +++ b/gframe/drawing.cpp
 @@ -1,3 +1,5 @@
@@ -294,7 +295,7 @@ index 918406c7..097b7dac 100644
  			pcard->aniFrame = 0;
  			pcard->is_moving = false;
  			pcard->is_fading = false;
-@@ -370,8 +420,30 @@ void Game::DrawCard(ClientCard* pcard) {
+@@ -370,8 +420,35 @@ void Game::DrawCard(ClientCard* pcard) {
  	}
  	matManager.mCard.AmbientColor = 0xffffffff;
  	matManager.mCard.DiffuseColor = ((int)std::round(pcard->curAlpha) << 24) | 0xffffff;
@@ -321,12 +322,17 @@ index 918406c7..097b7dac 100644
 +	}
 +	driver->setTransform(irr::video::ETS_WORLD, worldTransform);
  	auto m22 = pcard->mTransform(2, 2);
-+	if(pcard->location == LOCATION_HAND)
-+		m22 /= mainGame->HandScale(); //BILEL&&YUGI Stage B: the hand transform is scaled
++	{
++		//BILEL&&YUGI Stage B: the hand transform is scaled (zoom): use the cosine of the angle, not the scaled value
++		const irr::core::vector3df row2(pcard->mTransform[8], pcard->mTransform[9], pcard->mTransform[10]);
++		const float len = static_cast<float>(row2.getLength());
++		if(len > 0.0001f)
++			m22 = pcard->mTransform(2, 2) / len;
++	}
  	if(m22 > -0.99 || pcard->is_moving) {
  		matManager.mCard.setTexture(0, imageManager.GetTextureCard(pcard->code, imgType::ART));
  		driver->setMaterial(matManager.mCard);
-@@ -471,6 +543,10 @@ void Game::DrawMisc() {
+@@ -471,6 +548,10 @@ void Game::DrawMisc() {
  	matManager.mTexture.setTexture(0, imageManager.tAct);
  	driver->setMaterial(matManager.mTexture);
  
@@ -337,7 +343,7 @@ index 918406c7..097b7dac 100644
  	auto drawact = [this, &im](const Materials::QuadVertex vertex, float zval) {
  		im.setTranslation(irr::core::vector3df((vertex[0].Pos.X + vertex[1].Pos.X) / 2,
  			(vertex[0].Pos.Y + vertex[2].Pos.Y) / 2, zval));
-@@ -480,13 +556,13 @@ void Game::DrawMisc() {
+@@ -480,13 +561,13 @@ void Game::DrawMisc() {
  
  	for(int p = 0; p < 2; p++) {
  		if(dField.deck_act[p])
@@ -355,7 +361,7 @@ index 918406c7..097b7dac 100644
  		if(dField.pzone_act[p])
  			drawact(matManager.getSzone()[p][dInfo.GetPzoneIndex(0)], 0.03f);
  	}
-@@ -641,9 +717,10 @@ void Game::DrawMisc() {
+@@ -641,9 +722,10 @@ void Game::DrawMisc() {
  			DrawStackIndicator(gDataManager->GetNumString(dField.deck[p].size()), matManager.getDeck()[p], (p == 1));
  		if (dField.grave[p].size())
  			DrawStackIndicator(gDataManager->GetNumString(dField.grave[p].size()), matManager.getGrave()[p], (p == 1));
@@ -368,7 +374,7 @@ index 918406c7..097b7dac 100644
  }
  /*
  Draws the stats of a card based on its relative position
-@@ -760,6 +837,233 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
+@@ -760,6 +842,233 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
  	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),
  				   Resize(0, 1, 0, 1), skin::DUELFIELD_STACK_VAL, 0xff000000);
  }
@@ -602,7 +608,7 @@ index 918406c7..097b7dac 100644
  void Game::DrawGUI() {
  	if(imageLoading.size()) {
  		for(auto mit = imageLoading.begin(); mit != imageLoading.end();) {
-@@ -869,6 +1173,7 @@ void Game::DrawGUI() {
+@@ -869,6 +1178,7 @@ void Game::DrawGUI() {
  	env->drawAll();
  }
  void Game::DrawSpec() {
@@ -610,7 +616,7 @@ index 918406c7..097b7dac 100644
  	const auto drawrect2 = ResizeWin(574, 150, 574 + CARD_IMG_WIDTH, 150 + CARD_IMG_HEIGHT);
  	if(showcard) {
  		switch(showcard) {
-@@ -981,6 +1286,8 @@ void Game::DrawSpec() {
+@@ -981,6 +1291,8 @@ void Game::DrawSpec() {
  			irr::core::ustring lstr = L"";
  			if(1 <= showcardcode && showcardcode <= 14) {
  				lstr = gDataManager->GetSysString(1700 + showcardcode);
@@ -620,7 +626,7 @@ index 918406c7..097b7dac 100644
  			auto pos = lpcFont->getDimensionustring(lstr);
  			if(showcardp < 10.0f) {
 diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
-index 56641660..6ea299d3 100644
+index 56641660..7be77ec9 100644
 --- a/gframe/duelclient.cpp
 +++ b/gframe/duelclient.cpp
 @@ -962,6 +962,8 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
@@ -632,7 +638,7 @@ index 56641660..6ea299d3 100644
  		mainGame->btnM1->setVisible(false);
  		mainGame->btnM1->setSubElement(false);
  		mainGame->btnBP->setVisible(false);
-@@ -1969,6 +1971,27 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1969,6 +1971,31 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		mainGame->dField.select_options.clear();
  		for(int i = 0; i < count; ++i)
  			mainGame->dField.select_options.push_back(CompatRead<uint32_t, uint64_t>(pbuf));
@@ -640,16 +646,20 @@ index 56641660..6ea299d3 100644
 +		{
 +			bool vex = count > 0;
 +			for(const auto d : mainGame->dField.select_options) {
-+				const auto code = static_cast<uint32_t>(d >> 4);
-+				if((code != 900000008 && code != 900000009) || (d & 0xf) > 4)
++				const bool compat = mainGame->dInfo.compat_mode;
++				const auto code = static_cast<uint32_t>(compat ? (d >> 4) : (d >> 20));
++				const auto idx = static_cast<uint32_t>(compat ? (d & 0xf) : (d & 0xfffff));
++				if((code != 900000008 && code != 900000009) || idx > 4)
 +					vex = false;
 +			}
 +			if(vex) {
 +				mainGame->dField.vex_pick_opts.clear();
 +				for(size_t i = 0; i < mainGame->dField.select_options.size(); ++i) {
 +					const auto d = mainGame->dField.select_options[i];
-+					const bool monster = static_cast<uint32_t>(d >> 4) == 900000008;
-+					mainGame->dField.vex_pick_opts.emplace_back(static_cast<int>(i), monster ? LOCATION_MZONE : LOCATION_SZONE, static_cast<uint8_t>((monster ? 7 : 8) + (d & 0xf)));
++					const bool compat = mainGame->dInfo.compat_mode;
++					const bool monster = static_cast<uint32_t>(compat ? (d >> 4) : (d >> 20)) == 900000008;
++					const auto idx = static_cast<uint32_t>(compat ? (d & 0xf) : (d & 0xfffff));
++					mainGame->dField.vex_pick_opts.emplace_back(static_cast<int>(i), monster ? LOCATION_MZONE : LOCATION_SZONE, static_cast<uint8_t>((monster ? 7 : 8) + idx));
 +				}
 +				mainGame->dField.vex_pick_hint = gDataManager->GetDesc(select_hint, mainGame->dInfo.compat_mode).data();
 +				mainGame->dField.vex_pick = true;
@@ -660,7 +670,7 @@ index 56641660..6ea299d3 100644
  		mainGame->dField.ShowSelectOption(select_hint, false);
  		select_hint = 0;
  		return false;
-@@ -2961,6 +2984,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2961,6 +2988,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		mainGame->btnDP->setSubElement(false);
  		mainGame->btnSP->setVisible(false);
  		mainGame->btnSP->setSubElement(false);
@@ -669,7 +679,7 @@ index 56641660..6ea299d3 100644
  		mainGame->btnM1->setVisible(false);
  		mainGame->btnM1->setSubElement(false);
  		mainGame->btnBP->setVisible(false);
-@@ -2972,6 +2997,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2972,6 +3001,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		if(gGameConfig->alternative_phase_layout) {
  			mainGame->btnDP->setVisible(true);
  			mainGame->btnSP->setVisible(true);
@@ -677,7 +687,7 @@ index 56641660..6ea299d3 100644
  			mainGame->btnM1->setVisible(true);
  			mainGame->btnBP->setVisible(true);
  			mainGame->btnBP->setPressed(false);
-@@ -2993,6 +3019,12 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2993,6 +3023,12 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->btnDP->setSubElement(true);
  			mainGame->showcardcode = 4;
  			break;
@@ -690,7 +700,7 @@ index 56641660..6ea299d3 100644
  		case PHASE_STANDBY:
  			event_string = gDataManager->GetSysString(21).data();
  			mainGame->btnSP->setVisible(true);
-@@ -3096,6 +3128,9 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3096,6 +3132,9 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		} else {
  			if (!(previous.location & LOCATION_OVERLAY) && !(current.location & LOCATION_OVERLAY)) {
  				ClientCard* pcard = mainGame->dField.GetCard(previous.controler, previous.location, previous.sequence);
@@ -700,7 +710,7 @@ index 56641660..6ea299d3 100644
  				if (pcard->code != code && (code != 0 || current.location == LOCATION_EXTRA))
  					pcard->SetCode(code);
  				pcard->cHint = 0;
-@@ -3134,16 +3169,19 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3134,16 +3173,19 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  								mainGame->dField.MoveCard(ocard, 10);
  							mainGame->WaitFrameSignal(10, lock);
  						}
@@ -896,7 +906,7 @@ index fcfaec00..5aa1efa9 100644
  	case LOCATION_EXTRA:
  		loc_id = 1006;
 diff --git a/gframe/game.cpp b/gframe/game.cpp
-index 8af0208e..acaf6535 100644
+index 8af0208e..e87d1155 100644
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
 @@ -323,6 +323,11 @@ void Game::Initialize() {
@@ -936,11 +946,11 @@ index 8af0208e..acaf6535 100644
  	btnLeaveGame = AlignElementWithParent(env->addButton(Scale(205, 5, 295, 80), 0, BUTTON_LEAVE_GAME, L""));
  	btnLeaveGame->setVisible(false);
 +	//BILEL&&YUGI Stage B: board view buttons (right edge of the window, 1024x640 reference)
-+	btnFieldZoomIn = env->addButton(Scale(800, 578, 834, 598), 0, BUTTON_FIELD_ZOOM_IN, L"+");
-+	btnFieldZoomOut = env->addButton(Scale(838, 578, 872, 598), 0, BUTTON_FIELD_ZOOM_OUT, L"-");
-+	btnFieldViewMe = env->addButton(Scale(876, 578, 910, 598), 0, BUTTON_FIELD_VIEW_ME, L"Me");
-+	btnFieldViewOpp = env->addButton(Scale(914, 578, 948, 598), 0, BUTTON_FIELD_VIEW_OPP, L"Opp");
-+	btnFieldViewAll = env->addButton(Scale(952, 578, 986, 598), 0, BUTTON_FIELD_VIEW_ALL, L"All");
++	btnFieldZoomIn = env->addButton(Scale(273, 242, 310, 266), 0, BUTTON_FIELD_ZOOM_IN, L"+");
++	btnFieldZoomOut = env->addButton(Scale(314, 242, 351, 266), 0, BUTTON_FIELD_ZOOM_OUT, L"-");
++	btnFieldViewMe = env->addButton(Scale(273, 270, 330, 294), 0, BUTTON_FIELD_VIEW_ME, L"Me");
++	btnFieldViewOpp = env->addButton(Scale(335, 270, 392, 294), 0, BUTTON_FIELD_VIEW_OPP, L"Opp");
++	btnFieldViewAll = env->addButton(Scale(355, 242, 392, 266), 0, BUTTON_FIELD_VIEW_ALL, L"All");
 +	btnFieldZoomIn->setToolTipText(L"Zoom in the field (cards and hand bigger)");
 +	btnFieldZoomOut->setToolTipText(L"Zoom out the field (cards and hand smaller)");
 +	btnFieldViewMe->setToolTipText(L"Focus on my side of the field");
@@ -951,7 +961,7 @@ index 8af0208e..acaf6535 100644
  	//restart single
  	btnRestartSingle = AlignElementWithParent(env->addButton(Scale(205, 50, 295, 90), 0, BUTTON_RESTART_SINGLE, gDataManager->GetSysString(1366).data()));
  	defaultStrings.emplace_back(btnRestartSingle, 1366);
-@@ -1942,13 +1973,28 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
+@@ -1942,13 +1973,38 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
  }
  
  irr::core::vector3df getTarget() {
@@ -972,6 +982,16 @@ index 8af0208e..acaf6535 100644
 +		return { FIELD_X, cy, FIELD_Z * 1.4f * k };
 +	return { FIELD_X, cy + FIELD_Y * k, FIELD_Z * k };
 +}
++float game_field_elements::HandDepthScale() const {
++	if(gGameConfig->topdown_view)
++		return 1.0f;
++	const float rz = 0.5f - FIELD_Z; //camera-relative height of the hand cards in the original game
++	const float zmin = 0.6f;         //lowest allowed height above the floor
++	const float z = FIELD_Z * field_zoom + rz;
++	if(z >= zmin)
++		return 1.0f;
++	return std::max((FIELD_Z * field_zoom - zmin) / (-rz), 0.4f);
++}
 +void game_field_elements::SetFieldView(float zoom, float cy) {
 +	field_zoom_goal = std::min(std::max(zoom, FIELD_ZOOM_MIN), FIELD_ZOOM_MAX);
 +	field_cy_goal = std::min(std::max(cy, -3.0f), 3.0f);
@@ -982,7 +1002,7 @@ index 8af0208e..acaf6535 100644
  irr::core::vector3df getUpVector() {
  	if(gGameConfig->topdown_view)
  		return { 0.f, -1.f, 0.f };
-@@ -1970,6 +2016,7 @@ bool Game::MainLoop() {
+@@ -1970,6 +2026,7 @@ bool Game::MainLoop() {
  	};
  	auto UpdateCameraPosition = [this] {
  		camera->setPosition(getPosition());
@@ -990,7 +1010,7 @@ index 8af0208e..acaf6535 100644
  		camera->setUpVector(getUpVector());
  		if(dInfo.isInDuel)
  			dField.RefreshAllCards();
-@@ -2143,6 +2190,20 @@ bool Game::MainLoop() {
+@@ -2143,6 +2200,20 @@ bool Game::MainLoop() {
  			gSoundManager->PlayBGM(SoundManager::BGM::MENU, gGameConfig->loopMusic);
  			DrawBackImage(imageManager.tBackGround_menu, resized);
  		}
@@ -1011,7 +1031,7 @@ index 8af0208e..acaf6535 100644
  		if(current_topdown != gGameConfig->topdown_view || current_keep_aspect_ratio != gGameConfig->keep_aspect_ratio) {
  			if(std::exchange(gGameConfig->topdown_view, current_topdown) != gGameConfig->topdown_view)
  				UpdateCameraPosition();
-@@ -3277,6 +3338,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3277,6 +3348,7 @@ void Game::SetPhaseButtons(bool visibility) {
  	if(visibility) {
  		btnDP->setVisible(gGameConfig->alternative_phase_layout || btnDP->isSubElement());
  		btnSP->setVisible(gGameConfig->alternative_phase_layout || btnSP->isSubElement());
@@ -1019,7 +1039,7 @@ index 8af0208e..acaf6535 100644
  		btnM1->setVisible(gGameConfig->alternative_phase_layout || btnM1->isSubElement());
  		btnM2->setVisible(gGameConfig->alternative_phase_layout || btnM2->isSubElement());
  		btnBP->setVisible(gGameConfig->alternative_phase_layout || btnBP->isSubElement());
-@@ -3295,6 +3357,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3295,6 +3367,7 @@ void Game::SetPhaseButtons(bool visibility) {
  	auto UpdatePhaseButtons = [&] {
  		if(gGameConfig->alternative_phase_layout) {
  			btnDP->setRelativePosition({ 0, 0, 50, 20 });
@@ -1027,7 +1047,7 @@ index 8af0208e..acaf6535 100644
  			btnSP->setRelativePosition({ 0, 40, 50, 60 });
  			btnM1->setRelativePosition({ 0, 80, 50, 100 });
  			btnBP->setRelativePosition({ 0, 120, 50, 140 });
-@@ -3309,6 +3372,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3309,6 +3382,7 @@ void Game::SetPhaseButtons(bool visibility) {
  				btnShuffle->setRelativePosition({ 0, 40, 50, 60 });
  				btnDP->setRelativePosition({ 0, 40, 50, 60 });
  				btnSP->setRelativePosition({ 0, 40, 50, 60 });
@@ -1035,7 +1055,7 @@ index 8af0208e..acaf6535 100644
  				btnM1->setRelativePosition({ 160, 20, 210, 40 });
  				btnBP->setRelativePosition({ 160, 20, 210, 40 });
  				btnM2->setRelativePosition({ 160, 20, 210, 40 });
-@@ -3318,6 +3382,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3318,6 +3392,7 @@ void Game::SetPhaseButtons(bool visibility) {
  			btnShuffle->setRelativePosition({ 65, 0, 115, 20 });
  			btnDP->setRelativePosition({ 65, 0, 115, 20 });
  			btnSP->setRelativePosition({ 65, 0, 115, 20 });
@@ -1043,7 +1063,7 @@ index 8af0208e..acaf6535 100644
  			btnM1->setRelativePosition({ 130, 0, 180, 20 });
  			btnBP->setRelativePosition({ 195, 0, 245, 20 });
  			btnM2->setRelativePosition({ 195, 0, 245, 20 });
-@@ -3329,12 +3394,14 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3329,12 +3404,14 @@ void Game::SetPhaseButtons(bool visibility) {
  		btnShuffle->setRelativePosition({ 0, 0, 50, 20 });
  		if(dInfo.HasFieldFlag(DUEL_EMZONE)) {
  			btnSP->setRelativePosition({ 0, 0, 50, 20 });
@@ -1059,7 +1079,7 @@ index 8af0208e..acaf6535 100644
  		btnBP->setRelativePosition({ 195, 0, 245, 20 });
  		btnM2->setRelativePosition({ 260, 0, 310, 20 });
 diff --git a/gframe/game.h b/gframe/game.h
-index eab91f8a..b9495d6a 100644
+index eab91f8a..565aca25 100644
 --- a/gframe/game.h
 +++ b/gframe/game.h
 @@ -60,6 +60,12 @@ namespace irr {
@@ -1089,7 +1109,7 @@ index eab91f8a..b9495d6a 100644
  	irr::gui::IGUIButton* btnM1;
  	irr::gui::IGUIButton* btnBP;
  	irr::gui::IGUIButton* btnM2;
-@@ -492,6 +505,22 @@ struct game_field_elements {
+@@ -492,6 +505,25 @@ struct game_field_elements {
  	irr::gui::IGUIButton* btnReplaySwap;
  	//surrender/leave
  	irr::gui::IGUIButton* btnLeaveGame;
@@ -1107,12 +1127,15 @@ index eab91f8a..b9495d6a 100644
 +	void ZoomFieldView(float factor);
 +	//the hand cards follow the zoom: bigger when zoomed in, smaller when zoomed out
 +	float HandScale() const { return std::min(std::max(1.0f / field_zoom, 0.7f), 1.25f); }
++	//the hand cards sit at a fixed place relative to the camera; when the camera comes closer to the board they would fall below the floor (z < 0) and disappear:
++	//they are moved along the view ray toward the camera so that they stay above the floor, and the cards are scaled by the same factor (same place and size on the screen)
++	float HandDepthScale() const;
 +	//0 in the "All" view ... 1 when zoomed in: how much the OPPONENT'S hand is pushed up out of the screen (only a strip of the cards stays visible)
 +	float HandPeek() const { return std::min(std::max((FIELD_ZOOM_DEFAULT - field_zoom) / 0.4f, 0.0f), 1.0f); }
  	//restart
  	irr::gui::IGUIButton* btnRestartSingle;
  	//swap
-@@ -532,6 +561,11 @@ public:
+@@ -532,6 +564,11 @@ public:
  	void DrawStatus(ClientCard* pcard);
  	void DrawPendScale(ClientCard* pcard);
  	void DrawStackIndicator(epro::wstringview text, const Materials::QuadVertex v, bool opponent);
@@ -1124,7 +1147,7 @@ index eab91f8a..b9495d6a 100644
  	void DrawGUI();
  	void DrawSpec();
  	void DrawBackImage(irr::video::ITexture* texture, bool resized);
-@@ -777,6 +811,11 @@ public:
+@@ -777,6 +814,11 @@ public:
  };
  
  extern Game* mainGame;
@@ -1136,7 +1159,7 @@ index eab91f8a..b9495d6a 100644
  
  template<typename T>
  inline irr::core::vector2d<T> Game::Scale(const irr::core::vector2d<T>& vec) const {
-@@ -832,6 +871,8 @@ constexpr float FIELD_X = 4.2f;
+@@ -832,6 +874,8 @@ constexpr float FIELD_X = 4.2f;
  constexpr float FIELD_Y = 8.0f;
  constexpr float FIELD_Z = 7.8f;
  constexpr float FIELD_ANGLE = 0.798055715f; //(std::atan(FIELD_Y / FIELD_Z))
