@@ -189,7 +189,7 @@ index 74630b1d..c29f55bf 100644
  //Options
  #define DUEL_TEST_MODE         0x01
 diff --git a/gframe/drawing.cpp b/gframe/drawing.cpp
-index 918406c7..81b1994a 100644
+index 918406c7..8645fdee 100644
 --- a/gframe/drawing.cpp
 +++ b/gframe/drawing.cpp
 @@ -1,3 +1,5 @@
@@ -361,7 +361,155 @@ index 918406c7..81b1994a 100644
  		if(dField.pzone_act[p])
  			drawact(matManager.getSzone()[p][dInfo.GetPzoneIndex(0)], 0.03f);
  	}
-@@ -641,9 +722,10 @@ void Game::DrawMisc() {
+@@ -525,38 +606,10 @@ void Game::DrawMisc() {
+ 		driver->setTransform(irr::video::ETS_WORLD, it);
+ 		driver->drawVertexPrimitiveList(matManager.vChainNum, 4, matManager.iRectangle, 2);
+ 	}
+-	//lp bar
++	//lp bar  (BILEL&&YUGI: compact info boxes in the two top corners of the 3D area instead of the long bars)
+ 	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
+ 	const auto& oppo = dInfo.isTeam1 ? dInfo.opponames : dInfo.selfnames;
+-	const auto lpframe_pos = ((dInfo.turn % 2 && dInfo.isFirst) || (!(dInfo.turn % 2) && !dInfo.isFirst)) ?
+-						Resize(327, 8, 630, 51 + static_cast<irr::s32>(23 * (self.size() - 1))) :
+-						Resize(689, 8, 991, 51 + static_cast<irr::s32>(23 * (oppo.size() - 1)));
+-	driver->draw2DRectangle(skin::DUELFIELD_TURNPLAYER_COLOR_VAL, lpframe_pos);
+-	driver->draw2DRectangleOutline(lpframe_pos, skin::DUELFIELD_TURNPLAYER_OUTLINE_COLOR_VAL);
+-	driver->draw2DImage(imageManager.tLPFrame, Resize(330, 10, 629, 30), irr::core::recti(0, 0, 200, 20), 0, 0, true);
+-	driver->draw2DImage(imageManager.tLPFrame, Resize(691, 10, 990, 30), irr::core::recti(0, 0, 200, 20), 0, 0, true);
+-
+-#define SKCOLOR(what) skin::LPBAR_##what##_VAL
+-#define RECTCOLOR(what) SKCOLOR(what##_TOP_LEFT), SKCOLOR(what##_TOP_RIGHT), SKCOLOR(what##_BOTTOM_LEFT), SKCOLOR(what##_BOTTOM_RIGHT)
+-#define	DRAWRECT(rect_pos,what,clip) do { driver->draw2DRectangleClip(rect_pos, RECTCOLOR(what),nullptr,clip); } while(0)
+-	if(dInfo.lp[0]) {
+-		const auto lpbar_pos = Resize(335, 12, 625, 28);
+-		if(dInfo.lp[0] < dInfo.startlp) {
+-			auto cliprect = Resize(335, 12, 335 + 290 * (dInfo.lp[0] / static_cast<double>(dInfo.startlp)), 28);
+-			DRAWRECT(lpbar_pos, 1, &cliprect);
+-		} else {
+-			DRAWRECT(lpbar_pos, 1, nullptr);
+-		}
+-	}
+-	if(dInfo.lp[1] > 0) {
+-		const auto lpbar_pos = Resize(696, 12, 986, 28);
+-		if(dInfo.lp[1] < dInfo.startlp) {
+-			auto cliprect = Resize(986 - 290 * (dInfo.lp[1] / static_cast<double>(dInfo.startlp)), 12, 986, 28);
+-			DRAWRECT(lpbar_pos, 2, &cliprect);
+-		} else {
+-			DRAWRECT(lpbar_pos, 2, nullptr);
+-		}
+-	}
++	const bool self_turn = ((dInfo.turn % 2 && dInfo.isFirst) || (!(dInfo.turn % 2) && !dInfo.isFirst));
+ 
+ 	if(lpframe > 0 && delta_frames) {
+ 		dInfo.lp[lpplayer] -= lpd * delta_frames;
+@@ -571,47 +624,68 @@ void Game::DrawMisc() {
+ 			DrawShadowText(lpcFont, lpcstring, Resize(400, 160, 920, 210), Resize(0, 2, 2, 0), (lpcalpha << 24) | lpccolor, (lpcalpha << 24) | 0x00ffffff, true);
+ 	}
+ 
+-#undef SKCOLOR
+-#define SKCOLOR(what) skin::TIMEBAR_##what##_VAL
+-
+-	if(!dInfo.isReplay && !dInfo.isSingleMode && dInfo.player_type < 7 && dInfo.time_limit) {
+-		auto rectpos = Resize(525, 34, 625, 44);
+-		auto cliprect = Resize(525, 34, 525 + dInfo.time_left[0] * 100 / dInfo.time_limit, 44);
+-		DRAWRECT(rectpos, 1, &cliprect);
+-		driver->draw2DRectangleOutline(rectpos, skin::TIMEBAR_1_OUTLINE_VAL);
+-		rectpos = Resize(695, 34, 795, 44);
+-		cliprect = Resize(795 - dInfo.time_left[1] * 100 / dInfo.time_limit, 34, 795, 44);
+-		DRAWRECT(rectpos, 2, &cliprect);
+-		driver->draw2DRectangleOutline(rectpos, skin::TIMEBAR_2_OUTLINE_VAL);
+-	}
+-
+-	DrawShadowText(numFont, dInfo.strLP[0], Resize(330, 11, 629, 29), Resize(0, 1, 2, 0), skin::DUELFIELD_LP_1_VAL, 0xff000000, true, true);
+-	DrawShadowText(numFont, dInfo.strLP[1], Resize(691, 11, 990, 29), Resize(0, 1, 2, 0), skin::DUELFIELD_LP_2_VAL, 0xff000000, true, true);
+-
+-	irr::core::recti p1size = Resize(335, 31, 629, 50);
+-	irr::core::recti p2size = Resize(986, 31, 986, 50);
+-	{
+-		int i = 0;
+-		for (const auto& player : self) {
+-			if (i++ == dInfo.current_player[0])
+-				textFont->drawustring(player, p1size, 0xffffffff, false, false, 0);
+-			else
+-				textFont->drawustring(player, p1size, 0xff808080, false, false, 0);
+-			p1size += irr::core::vector2di{ 0, p1size.getHeight() + ResizeY(4) };
+-		}
+-		i = 0;
+-		const auto basecorner = p2size.UpperLeftCorner.X;
+-		for (const auto& player : oppo) {
+-			const irr::core::ustring utext(player);
+-			auto cld = textFont->getDimensionustring(utext);
+-			p2size.UpperLeftCorner.X = basecorner - cld.Width;
+-			if (i++ == dInfo.current_player[1])
+-				textFont->drawustring(utext, p2size, 0xffffffff, false, false, 0);
++#define LPCOL(what) skin::LPBAR_##what##_VAL
++#define LPRECTCOLOR(what) LPCOL(what##_TOP_LEFT), LPCOL(what##_TOP_RIGHT), LPCOL(what##_BOTTOM_LEFT), LPCOL(what##_BOTTOM_RIGHT)
++#define TMCOL(what) skin::TIMEBAR_##what##_VAL
++#define TMRECTCOLOR(what) TMCOL(what##_TOP_LEFT), TMCOL(what##_TOP_RIGHT), TMCOL(what##_BOTTOM_LEFT), TMCOL(what##_BOTTOM_RIGHT)
++	const bool show_time = !dInfo.isReplay && !dInfo.isSingleMode && dInfo.player_type < 7 && dInfo.time_limit;
++	//one info box: frame (lit when it is that player's turn), life point bar with the number, name(s), time left (mm:ss + thin bar)
++	auto DrawPlayerBox = [&](int pl, const std::vector<std::wstring>& names, bool turn, const irr::core::recti& box) {
++		driver->draw2DRectangle(turn ? skin::DUELFIELD_TURNPLAYER_COLOR_VAL : irr::video::SColor(0xa0000000), box);
++		driver->draw2DRectangleOutline(box, turn ? skin::DUELFIELD_TURNPLAYER_OUTLINE_COLOR_VAL : irr::video::SColor(0xff808080));
++		const int pad = ResizeX(4);
++		const irr::core::recti bar(box.UpperLeftCorner.X + pad, box.UpperLeftCorner.Y + pad, box.LowerRightCorner.X - pad, box.UpperLeftCorner.Y + pad + ResizeY(18));
++		driver->draw2DImage(imageManager.tLPFrame, bar, irr::core::recti(0, 0, 200, 20), 0, 0, true);
++		const irr::core::recti inner(bar.UpperLeftCorner.X + 2, bar.UpperLeftCorner.Y + 2, bar.LowerRightCorner.X - 2, bar.LowerRightCorner.Y - 2);
++		if(dInfo.lp[pl] > 0) {
++			irr::core::recti clip = inner;
++			if(dInfo.lp[pl] < dInfo.startlp) {
++				const auto w = static_cast<irr::s32>(inner.getWidth() * (dInfo.lp[pl] / static_cast<double>(dInfo.startlp)));
++				if(pl == 0) clip.LowerRightCorner.X = inner.UpperLeftCorner.X + w;
++				else clip.UpperLeftCorner.X = inner.LowerRightCorner.X - w;
++			}
++			if(pl == 0)
++				driver->draw2DRectangleClip(inner, LPRECTCOLOR(1), nullptr, &clip);
+ 			else
+-				textFont->drawustring(utext, p2size, 0xff808080, false, false, 0);
+-			p2size += irr::core::vector2di{ 0, p2size.getHeight() + ResizeY(4) };
++				driver->draw2DRectangleClip(inner, LPRECTCOLOR(2), nullptr, &clip);
++		}
++		DrawShadowText(numFont, dInfo.strLP[pl], bar, Resize(0, 1, 2, 0), pl == 0 ? skin::DUELFIELD_LP_1_VAL : skin::DUELFIELD_LP_2_VAL, 0xff000000, true, true);
++		int y = bar.LowerRightCorner.Y + ResizeY(3);
++		int i = 0;
++		for(const auto& name : names) {
++			const irr::core::recti line(box.UpperLeftCorner.X + pad + 2, y, box.LowerRightCorner.X - pad, y + ResizeY(16));
++			textFont->drawustring(name, line, (i++ == dInfo.current_player[pl]) ? 0xffffffff : 0xff808080, false, false, 0);
++			y += ResizeY(16);
++		}
++		if(show_time) {
++			const int seconds = dInfo.time_left[pl];
++			const std::wstring txt = std::to_wstring(seconds / 60) + L":" + (seconds % 60 < 10 ? L"0" : L"") + std::to_wstring(seconds % 60);
++			const irr::core::recti tline(box.UpperLeftCorner.X + pad + 2, y + ResizeY(1), box.UpperLeftCorner.X + pad + 2 + ResizeX(36), y + ResizeY(15));
++			textFont->drawustring(txt, tline, 0xffffffff, false, false, 0);
++			const irr::core::recti tbar(tline.LowerRightCorner.X + ResizeX(4), y + ResizeY(4), box.LowerRightCorner.X - pad, y + ResizeY(12));
++			const auto w = static_cast<irr::s32>(tbar.getWidth() * std::min(1.0, dInfo.time_left[pl] / static_cast<double>(dInfo.time_limit)));
++			irr::core::recti clip = tbar;
++			if(pl == 0) clip.LowerRightCorner.X = tbar.UpperLeftCorner.X + w;
++			else clip.UpperLeftCorner.X = tbar.LowerRightCorner.X - w;
++			if(pl == 0) {
++				driver->draw2DRectangleClip(tbar, TMRECTCOLOR(1), nullptr, &clip);
++				driver->draw2DRectangleOutline(tbar, skin::TIMEBAR_1_OUTLINE_VAL);
++			} else {
++				driver->draw2DRectangleClip(tbar, TMRECTCOLOR(2), nullptr, &clip);
++				driver->draw2DRectangleOutline(tbar, skin::TIMEBAR_2_OUTLINE_VAL);
++			}
+ 		}
++	};
++	{
++		const int rows_self = static_cast<int>(std::max<size_t>(1, self.size())), rows_oppo = static_cast<int>(std::max<size_t>(1, oppo.size()));
++		const int h_self = 24 + 16 * rows_self + (show_time ? 16 : 2), h_oppo = 24 + 16 * rows_oppo + (show_time ? 16 : 2);
++		DrawPlayerBox(0, self, self_turn, Resize(304, 3, 456, 3 + h_self));
++		DrawPlayerBox(1, oppo, !self_turn, Resize(866, 3, 1018, 3 + h_oppo));
+ 	}
++#undef LPCOL
++#undef LPRECTCOLOR
++#undef TMCOL
++#undef TMRECTCOLOR
+ 	/*driver->draw2DRectangle(Resize(632, 10, 688, 30), 0x00000000, 0x00000000, 0xffffffff, 0xffffffff);
+ 	driver->draw2DRectangle(Resize(632, 30, 688, 50), 0xffffffff, 0xffffffff, 0x00000000, 0x00000000);*/
+ 	DrawShadowText(lpcFont, gDataManager->GetNumString(dInfo.turn), Resize(635, 5, 685, 40), Resize(0, 0, 2, 0), skin::DUELFIELD_TURN_COUNT_VAL, 0x80000000, true);
+@@ -641,9 +715,10 @@ void Game::DrawMisc() {
  			DrawStackIndicator(gDataManager->GetNumString(dField.deck[p].size()), matManager.getDeck()[p], (p == 1));
  		if (dField.grave[p].size())
  			DrawStackIndicator(gDataManager->GetNumString(dField.grave[p].size()), matManager.getGrave()[p], (p == 1));
@@ -374,7 +522,7 @@ index 918406c7..81b1994a 100644
  }
  /*
  Draws the stats of a card based on its relative position
-@@ -760,6 +842,233 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
+@@ -760,6 +835,233 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
  	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),
  				   Resize(0, 1, 0, 1), skin::DUELFIELD_STACK_VAL, 0xff000000);
  }
@@ -608,7 +756,7 @@ index 918406c7..81b1994a 100644
  void Game::DrawGUI() {
  	if(imageLoading.size()) {
  		for(auto mit = imageLoading.begin(); mit != imageLoading.end();) {
-@@ -869,6 +1178,7 @@ void Game::DrawGUI() {
+@@ -869,6 +1171,7 @@ void Game::DrawGUI() {
  	env->drawAll();
  }
  void Game::DrawSpec() {
@@ -616,7 +764,7 @@ index 918406c7..81b1994a 100644
  	const auto drawrect2 = ResizeWin(574, 150, 574 + CARD_IMG_WIDTH, 150 + CARD_IMG_HEIGHT);
  	if(showcard) {
  		switch(showcard) {
-@@ -981,6 +1291,8 @@ void Game::DrawSpec() {
+@@ -981,6 +1284,8 @@ void Game::DrawSpec() {
  			irr::core::ustring lstr = L"";
  			if(1 <= showcardcode && showcardcode <= 14) {
  				lstr = gDataManager->GetSysString(1700 + showcardcode);
@@ -906,7 +1054,7 @@ index fcfaec00..5aa1efa9 100644
  	case LOCATION_EXTRA:
  		loc_id = 1006;
 diff --git a/gframe/game.cpp b/gframe/game.cpp
-index 8af0208e..e87d1155 100644
+index 8af0208e..235ca3a7 100644
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
 @@ -323,6 +323,11 @@ void Game::Initialize() {
@@ -1010,7 +1158,7 @@ index 8af0208e..e87d1155 100644
  		camera->setUpVector(getUpVector());
  		if(dInfo.isInDuel)
  			dField.RefreshAllCards();
-@@ -2143,6 +2200,20 @@ bool Game::MainLoop() {
+@@ -2143,6 +2200,22 @@ bool Game::MainLoop() {
  			gSoundManager->PlayBGM(SoundManager::BGM::MENU, gGameConfig->loopMusic);
  			DrawBackImage(imageManager.tBackGround_menu, resized);
  		}
@@ -1023,15 +1171,67 @@ index 8af0208e..e87d1155 100644
 +			if(std::abs(field_cy_goal - field_cy) < 0.002f) field_cy = field_cy_goal;
 +			camera->setPosition(getPosition());
 +			camera->setTarget(getTarget());
-+			if(dInfo.isInDuel)
++			if(dInfo.isInDuel) {
 +				dField.RefreshHands();
++				ResizePhaseButtons(); //the phase buttons follow the middle row of the board
++			}
 +		}
 +		for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll })
 +			btn->setVisible(dInfo.isInDuel);
  		if(current_topdown != gGameConfig->topdown_view || current_keep_aspect_ratio != gGameConfig->keep_aspect_ratio) {
  			if(std::exchange(gGameConfig->topdown_view, current_topdown) != gGameConfig->topdown_view)
  				UpdateCameraPosition();
-@@ -3277,6 +3348,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3239,6 +3312,41 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
+ 	else
+ 		return 2;
+ }
++//BILEL&&YUGI Stage B: screen position (pixels) of a point of the board plane for a given zoom and focus (same maths as the camera, see getPosition / getTarget)
++static irr::core::vector2df ProjectBoardPoint(float bx, float by, float zoom, float cy, const irr::core::dimension2du& win) {
++	using V = irr::core::vector3df;
++	const bool topdown = gGameConfig->topdown_view;
++	const V pos = topdown ? V(FIELD_X, cy, FIELD_Z * 1.4f * zoom) : V(FIELD_X, cy + FIELD_Y * zoom, FIELD_Z * zoom);
++	const V tgt(FIELD_X, cy, 0.f);
++	V f = tgt - pos; f.normalize();
++	V r = getUpVector().crossProduct(f); r.normalize();
++	V su = f.crossProduct(r); su.normalize();
++	const V d = V(bx, by, 0.f) - pos;
++	const float xv = d.dotProduct(r), yv = d.dotProduct(su), zv = d.dotProduct(f);
++	const float xn = 2.f / (CAMERA_RIGHT - CAMERA_LEFT) * xv / zv + (CAMERA_LEFT + CAMERA_RIGHT) / (CAMERA_LEFT - CAMERA_RIGHT);
++	const float yn = 2.f / (CAMERA_TOP - CAMERA_BOTTOM) * yv / zv;
++	return { (xn + 1.f) / 2.f * win.Width, (1.f - yn) / 2.f * win.Height };
++}
++//the phase buttons sit on the middle row of the board (between the two fields): when the board is zoomed or moved, the window of the buttons follows that row
++//(same row, same relative place) so that they never cover the cards
++void Game::FitPhaseWindowToBoard() {
++	if(gGameConfig->alternative_phase_layout || gGameConfig->keep_aspect_ratio)
++		return;
++	const auto win = window_size;
++	const auto base0 = ProjectBoardPoint(FIELD_X, 0.f, 1.0f, 0.f, win);
++	const auto base1 = ProjectBoardPoint(FIELD_X + 1.f, 0.f, 1.0f, 0.f, win);
++	const auto cur0 = ProjectBoardPoint(FIELD_X, 0.f, field_zoom, field_cy, win);
++	const auto cur1 = ProjectBoardPoint(FIELD_X + 1.f, 0.f, field_zoom, field_cy, win);
++	const float unit0 = std::abs(base1.X - base0.X), unit1 = std::abs(cur1.X - cur0.X);
++	if(unit0 < 1.f)
++		return;
++	const float s = std::min(std::max(unit1 / unit0, 0.5f), 1.5f);
++	const float dy = cur0.Y - base0.Y;
++	auto r = wPhase->getRelativePosition();
++	const float cx = (r.UpperLeftCorner.X + r.LowerRightCorner.X) / 2.f;
++	const float hw = r.getWidth() / 2.f * s;
++	wPhase->setRelativePosition(irr::core::recti(static_cast<irr::s32>(cx - hw), r.UpperLeftCorner.Y + static_cast<irr::s32>(dy), static_cast<irr::s32>(cx + hw), r.LowerRightCorner.Y + static_cast<irr::s32>(dy)));
++}
+ void Game::ResizePhaseButtons() {
+ 	if(gGameConfig->alternative_phase_layout) {
+ 		wPhase->setRelativePosition(Resize(940, 80, 990, 340));
+@@ -3248,6 +3356,7 @@ void Game::ResizePhaseButtons() {
+ 			wPhase->setRelativePosition(Resize(480, 290, 855, 350));
+ 		else
+ 			wPhase->setRelativePosition(Resize(480, 310, 855, 330));
++		FitPhaseWindowToBoard(); //BILEL&&YUGI Stage B
+ 		return;
+ 	}
+ 
+@@ -3277,6 +3386,7 @@ void Game::SetPhaseButtons(bool visibility) {
  	if(visibility) {
  		btnDP->setVisible(gGameConfig->alternative_phase_layout || btnDP->isSubElement());
  		btnSP->setVisible(gGameConfig->alternative_phase_layout || btnSP->isSubElement());
@@ -1039,7 +1239,7 @@ index 8af0208e..e87d1155 100644
  		btnM1->setVisible(gGameConfig->alternative_phase_layout || btnM1->isSubElement());
  		btnM2->setVisible(gGameConfig->alternative_phase_layout || btnM2->isSubElement());
  		btnBP->setVisible(gGameConfig->alternative_phase_layout || btnBP->isSubElement());
-@@ -3295,6 +3367,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3295,6 +3405,7 @@ void Game::SetPhaseButtons(bool visibility) {
  	auto UpdatePhaseButtons = [&] {
  		if(gGameConfig->alternative_phase_layout) {
  			btnDP->setRelativePosition({ 0, 0, 50, 20 });
@@ -1047,7 +1247,7 @@ index 8af0208e..e87d1155 100644
  			btnSP->setRelativePosition({ 0, 40, 50, 60 });
  			btnM1->setRelativePosition({ 0, 80, 50, 100 });
  			btnBP->setRelativePosition({ 0, 120, 50, 140 });
-@@ -3309,6 +3382,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3309,6 +3420,7 @@ void Game::SetPhaseButtons(bool visibility) {
  				btnShuffle->setRelativePosition({ 0, 40, 50, 60 });
  				btnDP->setRelativePosition({ 0, 40, 50, 60 });
  				btnSP->setRelativePosition({ 0, 40, 50, 60 });
@@ -1055,7 +1255,7 @@ index 8af0208e..e87d1155 100644
  				btnM1->setRelativePosition({ 160, 20, 210, 40 });
  				btnBP->setRelativePosition({ 160, 20, 210, 40 });
  				btnM2->setRelativePosition({ 160, 20, 210, 40 });
-@@ -3318,6 +3392,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3318,6 +3430,7 @@ void Game::SetPhaseButtons(bool visibility) {
  			btnShuffle->setRelativePosition({ 65, 0, 115, 20 });
  			btnDP->setRelativePosition({ 65, 0, 115, 20 });
  			btnSP->setRelativePosition({ 65, 0, 115, 20 });
@@ -1063,7 +1263,7 @@ index 8af0208e..e87d1155 100644
  			btnM1->setRelativePosition({ 130, 0, 180, 20 });
  			btnBP->setRelativePosition({ 195, 0, 245, 20 });
  			btnM2->setRelativePosition({ 195, 0, 245, 20 });
-@@ -3329,12 +3404,14 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3329,12 +3442,14 @@ void Game::SetPhaseButtons(bool visibility) {
  		btnShuffle->setRelativePosition({ 0, 0, 50, 20 });
  		if(dInfo.HasFieldFlag(DUEL_EMZONE)) {
  			btnSP->setRelativePosition({ 0, 0, 50, 20 });
@@ -1079,7 +1279,7 @@ index 8af0208e..e87d1155 100644
  		btnBP->setRelativePosition({ 195, 0, 245, 20 });
  		btnM2->setRelativePosition({ 260, 0, 310, 20 });
 diff --git a/gframe/game.h b/gframe/game.h
-index eab91f8a..565aca25 100644
+index eab91f8a..7df9f0eb 100644
 --- a/gframe/game.h
 +++ b/gframe/game.h
 @@ -60,6 +60,12 @@ namespace irr {
@@ -1147,7 +1347,15 @@ index eab91f8a..565aca25 100644
  	void DrawGUI();
  	void DrawSpec();
  	void DrawBackImage(irr::video::ITexture* texture, bool resized);
-@@ -777,6 +814,11 @@ public:
+@@ -574,6 +611,7 @@ public:
+ 	void UpdateExtraRules(bool set = false);
+ 	int GetMasterRule(uint64_t param, uint32_t forbidden = 0, int* truerule = 0);
+ 	void ResizePhaseButtons();
++	void FitPhaseWindowToBoard(); //BILEL&&YUGI Stage B
+ 	void SetPhaseButtons(bool visibility = false);
+ 	void SetMessageWindow();
+ 	void ResizeCardinfoWindow(bool keep_ratio);
+@@ -777,6 +815,11 @@ public:
  };
  
  extern Game* mainGame;
@@ -1159,7 +1367,7 @@ index eab91f8a..565aca25 100644
  
  template<typename T>
  inline irr::core::vector2d<T> Game::Scale(const irr::core::vector2d<T>& vec) const {
-@@ -832,6 +874,8 @@ constexpr float FIELD_X = 4.2f;
+@@ -832,6 +875,8 @@ constexpr float FIELD_X = 4.2f;
  constexpr float FIELD_Y = 8.0f;
  constexpr float FIELD_Z = 7.8f;
  constexpr float FIELD_ANGLE = 0.798055715f; //(std::atan(FIELD_Y / FIELD_Z))
