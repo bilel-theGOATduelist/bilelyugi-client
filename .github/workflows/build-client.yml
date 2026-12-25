@@ -113,10 +113,12 @@ jobs:
         run: |
           ls -la bin/release/ || ls -laR bin | head -40
           sha256sum bin/release/ygoprodll.exe || true
+          f=$(find bin -name ygoprodll.exe | head -1)
+          echo "::notice title=client file::$f size=$(stat -c %s "$f") sha256=$(sha256sum "$f" | cut -c1-64)"
       - name: Keep the client file
         uses: actions/upload-artifact@v4
         with:
-          name: BilelYugi-client
+          name: BilelYugi-client-lead-v10
           path: |
             edopro/bin/**/ygoprodll.exe
           if-no-files-found: error
