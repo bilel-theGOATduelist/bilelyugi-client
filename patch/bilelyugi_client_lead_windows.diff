@@ -1,9 +1,9 @@
 diff --git a/gframe/bilelyugi_ui.cpp b/gframe/bilelyugi_ui.cpp
 new file mode 100644
-index 0000000..b8f3963
+index 0000000..d4dc62a
 --- /dev/null
 +++ b/gframe/bilelyugi_ui.cpp
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,229 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows, see bilelyugi_ui.h
 +#include "bilelyugi_ui.h"
 +#include <cwctype>
@@ -111,6 +111,11 @@ index 0000000..b8f3963
 +	if(StartsWith(t, L"Vex") || StartsWith(t, L"Manifest") || StartsWith(t, L"Change Position") || StartsWith(t, L"Swap Zones"))
 +		return THEME_VEX;
 +	return THEME_PLAIN;
++}
++std::wstring HowMany(irr::s64 min, irr::s64 max) {
++	if(min == max)
++		return max == 1 ? std::wstring{} : L" (" + std::to_wstring(max) + L")";
++	return L" (" + std::to_wstring(min) + L" to " + std::to_wstring(max) + L")";
 +}
 +void SplitTitle(const std::wstring& title, std::wstring& kind, std::wstring& what) {
 +	const auto pos = title.find(L": ");
@@ -230,10 +235,10 @@ index 0000000..b8f3963
 +}
 diff --git a/gframe/bilelyugi_ui.h b/gframe/bilelyugi_ui.h
 new file mode 100644
-index 0000000..ebbf757
+index 0000000..8c69d42
 --- /dev/null
 +++ b/gframe/bilelyugi_ui.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +#ifndef BILELYUGI_UI_H
 +#define BILELYUGI_UI_H
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows. Two decorations that never take the mouse:
@@ -263,6 +268,9 @@ index 0000000..ebbf757
 +//"Vex window: opponent drew" -> theme, "VEX WINDOW", "Opponent drew"
 +int ThemeOfTitle(const std::wstring& title);
 +void SplitTitle(const std::wstring& title, std::wstring& kind, std::wstring& what);
++
++//"" for one card, " (2)" for exactly 2, " (1 to 3)"
++std::wstring HowMany(irr::s64 min, irr::s64 max);
 +
 +class WindowPanel final : public irr::gui::IGUIElement {
 +public:
@@ -333,7 +341,7 @@ index 9fb0908..abcdf28 100644
  }
  void ClientField::ReplaySwap() {
 diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
-index 4d1fe74..4d8f85d 100644
+index 4d1fe74..acc95be 100644
 --- a/gframe/duelclient.cpp
 +++ b/gframe/duelclient.cpp
 @@ -1217,6 +1217,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
@@ -344,23 +352,66 @@ index 4d1fe74..4d8f85d 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		break;
  	}
-@@ -1951,6 +1952,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1932,11 +1933,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		info.controler = mainGame->LocalPlayer(info.controler);
+ 		uint64_t desc = CompatRead<uint32_t, uint64_t>(pbuf);
+ 		std::wstring text;
++		//BILEL&&YUGI: the title says what just happened (or which card asks)
++		std::wstring what{ gDataManager->GetName(code) }, before;
++		if(desc == 0 || desc == 221) {
++			const auto ev = event_string.substr(0, event_string.find_last_not_of(L" \n") + 1);
++			if(!ev.empty() && mainGame->queryPanel->Lines(ev) <= 2)
++				what = ev;
++			else
++				before = event_string + L"\n";
++		}
+ 		if(desc == 0) {
+-			text = epro::format(L"{}\n{}", event_string,
++			text = epro::format(L"{}{}", before,
+ 							   epro::sprintf(gDataManager->GetSysString(200), gDataManager->GetName(code), gDataManager->FormatLocation(info.location, info.sequence)));
+ 		} else if(desc == 221) {
+-			text = epro::format(L"{}\n{}\n{}", event_string,
++			text = epro::format(L"{}{}\n{}", before,
+ 							   epro::sprintf(gDataManager->GetSysString(221), gDataManager->GetName(code), gDataManager->FormatLocation(info.location, info.sequence)),
+ 							   gDataManager->GetSysString(223));
+ 		} else {
+@@ -1951,6 +1961,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.highlighting_card = pcard;
  		}
  		mainGame->stQMessage->setText(text.data());
-+		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", L"Your choice"); //BILEL&&YUGI
++		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", what); //BILEL&&YUGI
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1960,6 +1962,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1960,6 +1971,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		mainGame->dField.highlighting_card = 0;
  		mainGame->stQMessage->setText(gDataManager->GetDesc(desc, mainGame->dInfo.compat_mode).data());
-+		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", L"Your choice"); //BILEL&&YUGI
++		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", L"Choose Yes or No"); //BILEL&&YUGI
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -2238,12 +2241,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2036,8 +2048,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		}
+ 		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
+ 		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
+-		std::wstring text = epro::format(L"{}({}-{})", gDataManager->GetDesc(select_hint ? select_hint : 560, mainGame->dInfo.compat_mode),
+-			mainGame->dField.select_min, mainGame->dField.select_max);
++		std::wstring text = std::wstring{ gDataManager->GetDesc(select_hint ? select_hint : 560, mainGame->dInfo.compat_mode) } + vexui::HowMany(mainGame->dField.select_min, mainGame->dField.select_max); //BILEL&&YUGI
+ 		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+ 		select_hint = 0;
+ 		if (panelmode) {
+@@ -2117,8 +2128,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		}
+ 		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
+ 		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
+-		std::wstring text = epro::format(L"{}({}-{})", gDataManager->GetDesc(select_hint ? select_hint : 560, mainGame->dInfo.compat_mode),
+-			mainGame->dField.select_min, mainGame->dField.select_max);
++		std::wstring text = std::wstring{ gDataManager->GetDesc(select_hint ? select_hint : 560, mainGame->dInfo.compat_mode) } + vexui::HowMany(mainGame->dField.select_min, mainGame->dField.select_max); //BILEL&&YUGI
+ 		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+ 		select_hint = 0;
+ 		if (panelmode) {
+@@ -2238,12 +2248,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.ShowChainCard();
  		} else {
  			if(!forced) {
