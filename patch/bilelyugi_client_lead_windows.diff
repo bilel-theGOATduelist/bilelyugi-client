@@ -1,0 +1,547 @@
+diff --git a/gframe/bilelyugi_ui.cpp b/gframe/bilelyugi_ui.cpp
+new file mode 100644
+index 0000000..b8f3963
+--- /dev/null
++++ b/gframe/bilelyugi_ui.cpp
+@@ -0,0 +1,224 @@
++//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows, see bilelyugi_ui.h
++#include "bilelyugi_ui.h"
++#include <cwctype>
++#include <IGUISkin.h>
++
++namespace vexui {
++
++using irr::s32;
++using irr::u32;
++using irr::video::SColor;
++using Rect = irr::core::rect<s32>;
++irr::core::vector2d<s32> ButtonFace::mouse{ -1, -1 };
++
++namespace {
++struct Palette { u32 bar1, bar2, border, body1, body2; };
++//title bar (left, right), border, body (top, bottom)
++constexpr Palette PALETTES[] = {
++	{ 0xff3d4756, 0xff566274, 0xff8794a8, 0xf5222833, 0xf5181c24 }, //plain: slate
++	{ 0xff0b4fa8, 0xff1f86e0, 0xff63b6ff, 0xf5132338, 0xf50c1726 }, //card window: blue
++	{ 0xff08695f, 0xff12a08f, 0xff55dcc9, 0xf5102c2b, 0xf50a1d1c }, //card effect question: teal
++	{ 0xff5b1fa6, 0xff9240e0, 0xffc894ff, 0xf5241638, 0xf5180e26 }, //Vex window: violet
++	{ 0xffa84a00, 0xffe98400, 0xffffc163, 0xf5332010, 0xf521140a }, //last call: orange
++	{ 0xff9c0f45, 0xffdf2a6b, 0xffff8fb4, 0xf5351020, 0xf5220a15 }, //Vex step: crimson
++};
++struct Symbol { wchar_t symbol; u32 color; };
++//the first character of a button decides its colour (same symbols in the card texts)
++constexpr Symbol SYMBOLS[] = {
++	{ L'\u25CE', 0xffc99700 }, //Manifest: gold
++	{ L'\u25A0', 0xff1e6fd0 }, //Vex Block: blue
++	{ L'\u21C5', 0xff8a3fd1 }, //Change Position: purple
++	{ L'\u21C4', 0xff0f9a8a }, //Swap Zones: teal
++	{ L'\u25B2', 0xffd0312d }, //Vex Attack: red
++	{ L'\u25BC', 0xff2f9e3f }, //Vex-set: green
++	{ L'\u2605', 0xffc99700 }, //group of abilities: gold
++	{ L'\u25B6', 0xff5d6b7e }, //Pass: grey
++	{ L'\u25C0', 0xff5d6b7e }, //Back: grey
++	{ L'\u25CB', 0xff2f9e3f }, //Yes: green
++	{ L'\u00D7', 0xff8f3a24 }, //No / OFF: brown red
++};
++SColor Mix(SColor c, u32 with, float d) { return c.getInterpolated(SColor(with), 1.0f - d); }
++u32 SymbolColor(const std::wstring& text) {
++	if(text.size() < 2)
++		return 0;
++	for(const auto& s : SYMBOLS)
++		if(s.symbol == text[0])
++			return s.color;
++	return 0;
++}
++void Fill(irr::video::IVideoDriver* driver, const Rect& r, SColor left, SColor right, const Rect& clip) {
++	driver->draw2DRectangle(r, left, right, left, right, &clip);
++}
++void FillV(irr::video::IVideoDriver* driver, const Rect& r, SColor top, SColor bottom, const Rect& clip) {
++	driver->draw2DRectangle(r, top, top, bottom, bottom, &clip);
++}
++void Frame(irr::video::IVideoDriver* driver, const Rect& r, SColor c, s32 w, const Rect& clip) {
++	const auto& a = r.UpperLeftCorner;
++	const auto& b = r.LowerRightCorner;
++	driver->draw2DRectangle(c, Rect(a.X, a.Y, b.X, a.Y + w), &clip);
++	driver->draw2DRectangle(c, Rect(a.X, b.Y - w, b.X, b.Y), &clip);
++	driver->draw2DRectangle(c, Rect(a.X, a.Y, a.X + w, b.Y), &clip);
++	driver->draw2DRectangle(c, Rect(b.X - w, a.Y, b.X, b.Y), &clip);
++}
++void ShadowText(irr::gui::IGUIFont* font, const std::wstring& text, const Rect& r, SColor c, bool hc, bool vc, const Rect& clip) {
++	font->draw(text.data(), r + irr::core::vector2d<s32>(1, 1), SColor(0xb0000000), hc, vc, &clip);
++	font->draw(text.data(), r, c, hc, vc, &clip);
++}
++bool StartsWith(const std::wstring& s, const wchar_t* p) { return s.rfind(p, 0) == 0; }
++}
++
++std::vector<std::wstring> WrapText(irr::gui::IGUIFont* font, const std::wstring& text, s32 width) {
++	std::vector<std::wstring> lines;
++	std::wstring line, word;
++	auto push_word = [&]() {
++		if(word.empty())
++			return;
++		auto with = line.empty() ? word : line + L" " + word;
++		if(!line.empty() && static_cast<s32>(font->getDimension(with.data()).Width) > width) {
++			lines.push_back(line);
++			line = word;
++		} else
++			line = with;
++		word.clear();
++	};
++	for(const auto c : text) {
++		if(c == L' ')
++			push_word();
++		else if(c == L'\n' || c == L'\r') {
++			push_word();
++			if(!line.empty())
++				lines.push_back(line);
++			line.clear();
++		} else
++			word += c;
++	}
++	push_word();
++	if(!line.empty())
++		lines.push_back(line);
++	return lines;
++}
++int ThemeOfTitle(const std::wstring& t) {
++	if(StartsWith(t, L"Last call"))
++		return THEME_LASTCALL;
++	if(StartsWith(t, L"Vex step"))
++		return THEME_VEXSTEP;
++	if(StartsWith(t, L"Vex") || StartsWith(t, L"Manifest") || StartsWith(t, L"Change Position") || StartsWith(t, L"Swap Zones"))
++		return THEME_VEX;
++	return THEME_PLAIN;
++}
++void SplitTitle(const std::wstring& title, std::wstring& kind, std::wstring& what) {
++	const auto pos = title.find(L": ");
++	kind = title.substr(0, pos);
++	what = (pos == std::wstring::npos) ? L"" : title.substr(pos + 2);
++	for(auto& c : kind)
++		c = static_cast<wchar_t>(std::towupper(c));
++	if(!what.empty())
++		what[0] = static_cast<wchar_t>(std::towupper(what[0]));
++}
++
++WindowPanel::WindowPanel(irr::gui::IGUIEnvironment* env, irr::gui::IGUIElement* window, const Fonts& f, s32 height, bool _tall) :
++	IGUIElement(irr::gui::EGUIET_ELEMENT, env, window, -1, Rect(0, 0, 1, 1)), fonts(f), title_height(height), tall(_tall) {
++	setNotClipped(true);
++	window->sendToBack(this);
++	drop();
++}
++void WindowPanel::Set(int _theme, const std::wstring& _kind, const std::wstring& _what) {
++	theme = _theme;
++	kind = _kind;
++	what = _what;
++	manual = true;
++}
++int WindowPanel::Lines(const std::wstring& text) const {
++	return static_cast<int>(WrapText(fonts.small_font, text, Parent->getAbsolutePosition().getWidth() - 20).size());
++}
++void WindowPanel::draw() {
++	if(!IsVisible || !Parent)
++		return;
++	if(!manual) {
++		const std::wstring title = default_title.empty() ? std::wstring(Parent->getText()) : default_title;
++		theme = ThemeOfTitle(title);
++		if(theme == THEME_PLAIN && !tall)
++			theme = THEME_CARD;
++		SplitTitle(title, kind, what);
++		if(!tall)
++			kind = title;
++	}
++	auto* driver = Environment->getVideoDriver();
++	const auto& p = PALETTES[theme];
++	const Rect win = Parent->getAbsolutePosition();
++	const Rect clip = win;
++	Rect bar = win;
++	bar.LowerRightCorner.Y = std::min(win.LowerRightCorner.Y, win.UpperLeftCorner.Y + title_height);
++	if(tall)
++		FillV(driver, Rect(win.UpperLeftCorner.X, bar.LowerRightCorner.Y, win.LowerRightCorner.X, win.LowerRightCorner.Y), SColor(p.body1), SColor(p.body2), clip);
++	Fill(driver, bar, SColor(p.bar1), SColor(p.bar2), clip);
++	Rect shine = bar;
++	shine.LowerRightCorner.Y = bar.UpperLeftCorner.Y + bar.getHeight() / 2;
++	FillV(driver, shine, SColor(0x38ffffff), SColor(0x08ffffff), clip);
++	Frame(driver, win, SColor(p.border), 2, clip);
++	driver->draw2DRectangle(SColor(p.border), Rect(bar.UpperLeftCorner.X, bar.LowerRightCorner.Y - 1, bar.LowerRightCorner.X, bar.LowerRightCorner.Y), &clip);
++	if(win.getHeight() < title_height) //the window is still opening
++		return;
++	const s32 pad = 10;
++	Rect text = bar;
++	text.UpperLeftCorner.X += pad;
++	text.LowerRightCorner.X -= pad;
++	if(!tall || what.empty()) {
++		ShadowText(tall ? fonts.big_font : fonts.small_font, kind, text, SColor(0xffffffff), tall, true, clip);
++		return;
++	}
++	const auto lines = WrapText(fonts.small_font, what, text.getWidth());
++	const s32 big = static_cast<s32>(fonts.big_font->getDimension(L"Ag").Height);
++	const s32 small = static_cast<s32>(fonts.small_font->getDimension(L"Ag").Height);
++	s32 y = bar.UpperLeftCorner.Y + (bar.getHeight() - big - small * static_cast<s32>(lines.size())) / 2;
++	ShadowText(fonts.big_font, kind, Rect(text.UpperLeftCorner.X, y, text.LowerRightCorner.X, y + big), SColor(0xffffffff), true, true, clip);
++	y += big;
++	for(const auto& l : lines) {
++		ShadowText(fonts.small_font, l, Rect(text.UpperLeftCorner.X, y, text.LowerRightCorner.X, y + small), SColor(0xfffff3c4), true, true, clip);
++		y += small;
++	}
++}
++
++ButtonFace::ButtonFace(irr::gui::IGUIEnvironment* env, irr::gui::IGUIButton* button, const Fonts& f, u32 c) :
++	IGUIElement(irr::gui::EGUIET_ELEMENT, env, button, -1, Rect(0, 0, 1, 1)), fonts(f), color(c) {
++	setNotClipped(true);
++	drop();
++}
++void ButtonFace::draw() {
++	if(!IsVisible || !Parent)
++		return;
++	const std::wstring full = Parent->getText();
++	u32 c = SymbolColor(full);
++	const bool symbol = c != 0;
++	if(!symbol)
++		c = color;
++	if(!c)
++		return;
++	auto* driver = Environment->getVideoDriver();
++	const Rect r = Parent->getAbsolutePosition();
++	const Rect clip = Parent->getAbsoluteClippingRect();
++	const bool hover = r.isPointInside(mouse) && Parent->isEnabled();
++	const bool pressed = static_cast<irr::gui::IGUIButton*>(Parent)->isPressed();
++	SColor base(c);
++	if(hover)
++		base = Mix(base, 0xffffffff, 0.22f);
++	if(pressed)
++		base = Mix(base, 0xff000000, 0.25f);
++	FillV(driver, r, Mix(base, 0xffffffff, 0.12f), Mix(base, 0xff000000, 0.28f), clip);
++	Frame(driver, r, hover ? SColor(0xffffffff) : Mix(base, 0xffffffff, 0.45f), hover ? 2 : 1, clip);
++	Rect text = r;
++	std::wstring label = full;
++	if(symbol) {
++		Rect chip = r;
++		chip.LowerRightCorner.X = chip.UpperLeftCorner.X + r.getHeight();
++		driver->draw2DRectangle(SColor(0x60000000), chip, &clip);
++		ShadowText(fonts.big_font, full.substr(0, 1), chip, SColor(0xffffffff), true, true, clip);
++		label = full.substr(1);
++		while(!label.empty() && label[0] == L' ')
++			label.erase(0, 1);
++		text.UpperLeftCorner.X = chip.LowerRightCorner.X + 8;
++	}
++	ShadowText(fonts.small_font, label, text, SColor(0xffffffff), !symbol, true, clip);
++}
++
++}
+diff --git a/gframe/bilelyugi_ui.h b/gframe/bilelyugi_ui.h
+new file mode 100644
+index 0000000..ebbf757
+--- /dev/null
++++ b/gframe/bilelyugi_ui.h
+@@ -0,0 +1,63 @@
++#ifndef BILELYUGI_UI_H
++#define BILELYUGI_UI_H
++//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows. Two decorations that never take the mouse:
++// WindowPanel = first child of a window: coloured title bar (line 1: the KIND of window, lines 2-3: what just happened), body and border
++// ButtonFace  = child of a button: colour + symbol, by the MEANING of the button (its first character is a symbol, see SymbolStyle)
++#include <string>
++#include <vector>
++#include <IGUIElement.h>
++#include <IGUIButton.h>
++#include <IGUIEnvironment.h>
++#include <IGUIFont.h>
++#include <IVideoDriver.h>
++#include <SColor.h>
++#include <rect.h>
++
++namespace vexui {
++
++enum Theme : int { THEME_PLAIN = 0, THEME_CARD, THEME_EFFECT, THEME_VEX, THEME_LASTCALL, THEME_VEXSTEP };
++
++struct Fonts {
++	irr::gui::IGUIFont* small_font{ nullptr };
++	irr::gui::IGUIFont* big_font{ nullptr };
++};
++
++//splits a text in lines that fit in a width
++std::vector<std::wstring> WrapText(irr::gui::IGUIFont* font, const std::wstring& text, irr::s32 width);
++//"Vex window: opponent drew" -> theme, "VEX WINDOW", "Opponent drew"
++int ThemeOfTitle(const std::wstring& title);
++void SplitTitle(const std::wstring& title, std::wstring& kind, std::wstring& what);
++
++class WindowPanel final : public irr::gui::IGUIElement {
++public:
++	//tall = the window reserved a high title bar (lines 2-3) and the body is painted too; otherwise only the usual title bar and the border
++	WindowPanel(irr::gui::IGUIEnvironment* env, irr::gui::IGUIElement* window, const Fonts& fonts, irr::s32 title_height, bool tall);
++	void Set(int theme, const std::wstring& kind, const std::wstring& what); //manual title, until Reset
++	void SetDefault(const std::wstring& title) { default_title = title; } //title outside of the duel questions
++	void Reset() { manual = false; }
++	int Lines(const std::wstring& text) const; //number of title lines a text needs
++	bool isPointInside(const irr::core::vector2d<irr::s32>&) const override { return false; }
++	void draw() override;
++private:
++	Fonts fonts;
++	irr::s32 title_height;
++	bool tall;
++	bool manual{ false };
++	int theme{ THEME_PLAIN };
++	std::wstring kind, what, default_title;
++};
++
++class ButtonFace final : public irr::gui::IGUIElement {
++public:
++	ButtonFace(irr::gui::IGUIEnvironment* env, irr::gui::IGUIButton* button, const Fonts& fonts, irr::u32 color = 0);
++	bool isPointInside(const irr::core::vector2d<irr::s32>&) const override { return false; }
++	void draw() override;
++	static irr::core::vector2d<irr::s32> mouse; //updated by the game at every mouse move
++private:
++	Fonts fonts;
++	irr::u32 color;
++};
++
++}
++
++#endif
+diff --git a/gframe/client_field.cpp b/gframe/client_field.cpp
+index 9fb0908..abcdf28 100644
+--- a/gframe/client_field.cpp
++++ b/gframe/client_field.cpp
+@@ -607,7 +607,7 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+ 		mainGame->btnOptionOK->setVisible(false);
+ 		for(size_t i = 0; i < 5; i++)
+ 			mainGame->btnOption[i]->setVisible(i < count);
+-		int newheight = mainGame->Scale(30 + 40 * static_cast<uint8_t>((count > 5) ? 5 : count));
++		int newheight = mainGame->Scale(62 + 40 * static_cast<uint8_t>((count > 5) ? 5 : count));
+ 		int oldheight = pos.LowerRightCorner.Y - pos.UpperLeftCorner.Y;
+ 		pos.UpperLeftCorner.Y = pos.UpperLeftCorner.Y + (oldheight - newheight) / 2;
+ 		pos.LowerRightCorner.Y = pos.UpperLeftCorner.Y + newheight;
+@@ -620,10 +620,20 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+ 		mainGame->btnOptionOK->setVisible(true);
+ 		for(int i = 0; i < 5; i++)
+ 			mainGame->btnOption[i]->setVisible(false);
+-		pos.LowerRightCorner.Y = pos.UpperLeftCorner.Y + mainGame->Scale(140);
++		pos.LowerRightCorner.Y = pos.UpperLeftCorner.Y + mainGame->Scale(170);
+ 		mainGame->wOptions->setRelativePosition(pos);
+ 	}
+ 	mainGame->wOptions->setText(gDataManager->GetDesc(select_hint ? select_hint : 555, mainGame->dInfo.compat_mode).data());
++	{ //BILEL&&YUGI: title in two parts, colour by the kind of window
++		const std::wstring title{ mainGame->wOptions->getText() };
++		auto theme = vexui::ThemeOfTitle(title);
++		std::wstring kind = L"CARD EFFECT", what = title;
++		if(theme != vexui::THEME_PLAIN)
++			vexui::SplitTitle(title, kind, what);
++		else
++			theme = vexui::THEME_EFFECT;
++		mainGame->optionPanel->Set(theme, kind, what);
++	}
+ 	mainGame->PopupElement(mainGame->wOptions);
+ }
+ void ClientField::ReplaySwap() {
+diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
+index 4d1fe74..4d8f85d 100644
+--- a/gframe/duelclient.cpp
++++ b/gframe/duelclient.cpp
+@@ -1217,6 +1217,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
+ 		if(mainGame->wANCard->isVisible())
+ 			mainGame->HideElement(mainGame->wANCard);
+ 		mainGame->stQMessage->setText(gDataManager->GetSysString(1989).data());
++		mainGame->queryPanel->Reset();
+ 		mainGame->PopupElement(mainGame->wQuery);
+ 		break;
+ 	}
+@@ -1951,6 +1952,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->dField.highlighting_card = pcard;
+ 		}
+ 		mainGame->stQMessage->setText(text.data());
++		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", L"Your choice"); //BILEL&&YUGI
+ 		mainGame->PopupElement(mainGame->wQuery);
+ 		return false;
+ 	}
+@@ -1960,6 +1962,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
+ 		mainGame->dField.highlighting_card = 0;
+ 		mainGame->stQMessage->setText(gDataManager->GetDesc(desc, mainGame->dInfo.compat_mode).data());
++		mainGame->queryPanel->Set(vexui::THEME_EFFECT, L"CARD EFFECT", L"Your choice"); //BILEL&&YUGI
+ 		mainGame->PopupElement(mainGame->wQuery);
+ 		return false;
+ 	}
+@@ -2238,12 +2241,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->dField.ShowChainCard();
+ 		} else {
+ 			if(!forced) {
++				//BILEL&&YUGI: the title says that it is a card window and what just happened; the box only asks the question
++				const auto what = event_string.substr(0, event_string.find_last_not_of(L" \n") + 1);
++				const auto short_what = mainGame->queryPanel->Lines(what) <= 2;
++				mainGame->queryPanel->Set(vexui::THEME_CARD, select_trigger ? L"CARD WINDOW: TRIGGER" : L"CARD WINDOW", short_what ? what : L"");
++				const auto before = short_what ? std::wstring{} : what + L"\n";
+ 				if(count == 0)
+-					mainGame->stQMessage->setText(epro::format(L"{}\n{}", gDataManager->GetSysString(201), gDataManager->GetSysString(202)).data());
++					mainGame->stQMessage->setText(epro::format(L"{}{}\n{}", before, gDataManager->GetSysString(201), gDataManager->GetSysString(202)).data());
+ 				else if(select_trigger)
+-					mainGame->stQMessage->setText(epro::format(L"{}\n{}\n{}", event_string, gDataManager->GetSysString(222), gDataManager->GetSysString(223)).data());
++					mainGame->stQMessage->setText(epro::format(L"{}{}\n{}", before, gDataManager->GetSysString(222), gDataManager->GetSysString(223)).data());
+ 				else
+-					mainGame->stQMessage->setText(epro::format(L"{}\n{}", event_string, gDataManager->GetSysString(203)).data());
++					mainGame->stQMessage->setText(epro::format(L"{}{}", before, gDataManager->GetSysString(203)).data());
+ 				mainGame->PopupElement(mainGame->wQuery);
+ 			}
+ 		}
+diff --git a/gframe/event_handler.cpp b/gframe/event_handler.cpp
+index 0dd71b1..10bbbea 100644
+--- a/gframe/event_handler.cpp
++++ b/gframe/event_handler.cpp
+@@ -2339,6 +2339,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+ 				break;
+ 			}
+ 			case irr::EMIE_MOUSE_MOVED: {
++				vexui::ButtonFace::mouse = irr::core::vector2d<irr::s32>(event.MouseInput.X, event.MouseInput.Y); //BILEL&&YUGI
+ 				if((buttonstates & 0xffff) && !event.MouseInput.ButtonStates) {
+ 					auto _event = event;
+ 					_event.MouseInput.ButtonStates = buttonstates & 0xffff;
+diff --git a/gframe/game.cpp b/gframe/game.cpp
+index 7285be4..8acfeaa 100644
+--- a/gframe/game.cpp
++++ b/gframe/game.cpp
+@@ -94,6 +94,8 @@ Game::~Game() {
+ 		adFont->drop();
+ 	if(lpcFont)
+ 		lpcFont->drop();
++	if(vexTitleFont)
++		vexTitleFont->drop();
+ 	if(filesystem)
+ 		filesystem->drop();
+ 	if(skinSystem)
+@@ -165,6 +167,13 @@ void Game::Initialize() {
+ 		throw std::runtime_error("Failed to load text font");
+ 	textFont = guiFont;
+ 	textFont->grab();
++	{ //BILEL&&YUGI
++		auto titlefont = gGameConfig->textfont;
++		titlefont.size = Scale(titlefont.size + 3);
++		vexTitleFont = irr::gui::CGUITTFont::createTTFont(env, titlefont, fallbackFonts);
++		if(!vexTitleFont)
++			throw std::runtime_error("Failed to load title font");
++	}
+ 	GameConfig::TextFont numfont{ gGameConfig->numfont, (uint8_t)Scale(16) };
+ 	numFont = irr::gui::CGUITTFont::createTTFont(env, numfont, fallbackFonts);
+ 	numfont.size = Scale(12);
+@@ -396,34 +405,43 @@ void Game::Initialize() {
+ 		stACMessage->setOverrideColor(tmp_color);
+ 	stACMessage->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
+ 	//yes/no (310)
+-	wQuery = env->addWindow(Scale(490, 200, 840, 340), false, gDataManager->GetSysString(560).data());
++	const vexui::Fonts vexfonts{ guiFont, vexTitleFont }; //BILEL&&YUGI: coloured windows; the title bar of wQuery and wOptions is 30 higher (2 more lines)
++	wQuery = env->addWindow(Scale(490, 185, 840, 355), false, gDataManager->GetSysString(560).data());
+ 	defaultStrings.emplace_back(wQuery, 560);
+ 	wQuery->getCloseButton()->setVisible(false);
+ 	wQuery->setVisible(false);
+-	stQMessage = irr::gui::CGUICustomText::addCustomText(L"", false, env, wQuery, -1, Scale(10, 20, 350, 100));
++	stQMessage = irr::gui::CGUICustomText::addCustomText(L"", false, env, wQuery, -1, Scale(12, 56, 338, 130));
++	stQMessage->setOverrideColor(0xffffffff);
+ 	stQMessage->setWordWrap(true);
+ 	stQMessage->setTextAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_CENTER);
+-	btnYes = env->addButton(Scale(100, 105, 150, 130), wQuery, BUTTON_YES, gDataManager->GetSysString(1213).data());
++	btnYes = env->addButton(Scale(50, 133, 160, 161), wQuery, BUTTON_YES, gDataManager->GetSysString(1213).data());
+ 	defaultStrings.emplace_back(btnYes, 1213);
+-	btnNo = env->addButton(Scale(200, 105, 250, 130), wQuery, BUTTON_NO, gDataManager->GetSysString(1214).data());
++	btnNo = env->addButton(Scale(190, 133, 300, 161), wQuery, BUTTON_NO, gDataManager->GetSysString(1214).data());
+ 	defaultStrings.emplace_back(btnNo, 1214);
++	queryPanel = new vexui::WindowPanel(env, wQuery, vexfonts, Scale(52), true);
++	queryPanel->SetDefault(L"Question");
++	new vexui::ButtonFace(env, btnYes, vexfonts, 0xff2f9e3f);
++	new vexui::ButtonFace(env, btnNo, vexfonts, 0xff8f3a24);
+ 	//options (310)
+-	wOptions = env->addWindow(Scale(490, 200, 840, 340), false, L"");
++	wOptions = env->addWindow(Scale(490, 185, 840, 355), false, L"");
+ 	wOptions->getCloseButton()->setVisible(false);
+ 	wOptions->setVisible(false);
+-	stOptions = irr::gui::CGUICustomText::addCustomText(L"", false, env, wOptions, -1, Scale(20, 20, 350, 100));
++	stOptions = irr::gui::CGUICustomText::addCustomText(L"", false, env, wOptions, -1, Scale(20, 56, 338, 130));
++	stOptions->setOverrideColor(0xffffffff);
+ 	stOptions->setWordWrap(true);
+ 	stOptions->setTextAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_CENTER);
+-	btnOptionOK = env->addButton(Scale(130, 105, 220, 130), wOptions, BUTTON_OPTION_OK, gDataManager->GetSysString(1211).data());
++	btnOptionOK = env->addButton(Scale(130, 135, 220, 160), wOptions, BUTTON_OPTION_OK, gDataManager->GetSysString(1211).data());
+ 	defaultStrings.emplace_back(btnOptionOK, 1211);
+-	btnOptionp = env->addButton(Scale(20, 105, 60, 130), wOptions, BUTTON_OPTION_PREV, gDataManager->GetSysString(1432).data());
++	btnOptionp = env->addButton(Scale(20, 135, 60, 160), wOptions, BUTTON_OPTION_PREV, gDataManager->GetSysString(1432).data());
+ 	defaultStrings.emplace_back(btnOptionp, 1432);
+-	btnOptionn = env->addButton(Scale(290, 105, 330, 130), wOptions, BUTTON_OPTION_NEXT, gDataManager->GetSysString(1433).data());
++	btnOptionn = env->addButton(Scale(290, 135, 330, 160), wOptions, BUTTON_OPTION_NEXT, gDataManager->GetSysString(1433).data());
+ 	defaultStrings.emplace_back(btnOptionn, 1433);
+ 	for(int i = 0; i < 5; ++i) {
+-		btnOption[i] = env->addButton(Scale(10, 30 + 40 * i, 340, 60 + 40 * i), wOptions, BUTTON_OPTION_0 + i, L"");
++		btnOption[i] = env->addButton(Scale(10, 60 + 40 * i, 340, 92 + 40 * i), wOptions, BUTTON_OPTION_0 + i, L"");
++		new vexui::ButtonFace(env, btnOption[i], vexfonts, 0xff3f6ea8);
+ 	}
+-	scrOption = env->addScrollBar(false, Scale(350, 30, 365, 220), wOptions, SCROLL_OPTION_SELECT);
++	scrOption = env->addScrollBar(false, Scale(350, 60, 365, 250), wOptions, SCROLL_OPTION_SELECT);
++	optionPanel = new vexui::WindowPanel(env, wOptions, vexfonts, Scale(52), true);
+ 	scrOption->setLargeStep(1);
+ 	scrOption->setSmallStep(1);
+ 	scrOption->setMin(0);
+@@ -520,6 +538,9 @@ void Game::Initialize() {
+ 	defaultStrings.emplace_back(wANRace, 563);
+ 	wANRace->getCloseButton()->setVisible(false);
+ 	wANRace->setVisible(false);
++	//BILEL&&YUGI: coloured title bar and border for the other duel windows
++	for(auto* win : { wPosSelect, wCardSelect, wCardDisplay, wANNumber, wANCard, wANAttribute, wANRace })
++		new vexui::WindowPanel(env, win, vexfonts, Scale(22), false);
+ 	{
+ 		auto tmpPanel = irr::gui::Panel::addPanel(env, wANRace, -1, wANRace->getClientRect(), true, false);
+ 		auto crPanel = tmpPanel->getSubpanel();
+@@ -3011,6 +3032,7 @@ void Game::ShowCardInfo(uint32_t code, bool resize, imgType type) {
+ 		} else
+ 			stDataInfo->setText(L"");
+ 	}
++	stText->setOverrideFont((code >= 900000021 && code <= 900000039) ? vexTitleFont : nullptr); //BILEL&&YUGI: the Vex Leaders have a short text in big letters
+ 	RefreshCardInfoTextPositions();
+ 	stText->setText(gDataManager->GetText(code).data());
+ }
+@@ -3157,6 +3179,7 @@ void Game::CloseDuelWindow() {
+ 	wPhase->setVisible(false);
+ 	wPosSelect->setVisible(false);
+ 	wQuery->setVisible(false);
++	queryPanel->Reset(); //BILEL&&YUGI
+ 	wReplayControl->setVisible(false);
+ 	wFileSave->setVisible(false);
+ 	stHintMsg->setVisible(false);
+@@ -3901,7 +3924,7 @@ void Game::OnResize() {
+ 	wHand->setRelativePosition(ResizeWin(500, 450, 825, 605));
+ 	wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
+ 	SetMessageWindow();
+-	wQuery->setRelativePosition(ResizeWin(490, 200, 840, 340));
++	wQuery->setRelativePosition(ResizeWin(490, 185, 840, 355));
+ 	wOptions->setRelativePosition(ResizeWinFromCenter(0, 0, wOptions->getRelativePosition().getWidth(), wOptions->getRelativePosition().getHeight(), 135));
+ 	wPosSelect->setRelativePosition(ResizeWin(340, 200, 935, 410));
+ 	wCardSelect->setRelativePosition(ResizeWin(320, 100, 1000, 400));
+diff --git a/gframe/game.h b/gframe/game.h
+index 445f2fe..944be5a 100644
+--- a/gframe/game.h
++++ b/gframe/game.h
+@@ -20,6 +20,7 @@
+ #include "discord_wrapper.h"
+ #include "windbot_panel.h"
+ #include "ocgapi_types.h"
++#include "bilelyugi_ui.h"
+ 
+ struct unzip_payload;
+ class CGUISkinSystem;
+@@ -791,6 +792,9 @@ public:
+ 	irr::gui::CGUITTFont* numFont;
+ 	irr::gui::CGUITTFont* adFont;
+ 	irr::gui::CGUITTFont* lpcFont;
++	irr::gui::CGUITTFont* vexTitleFont{ nullptr }; //BILEL&&YUGI: window titles, symbols and the text of the Vex Leaders
++	vexui::WindowPanel* queryPanel{ nullptr };
++	vexui::WindowPanel* optionPanel{ nullptr };
+ 	std::map<irr::gui::CGUIImageButton*, uint32_t> imageLoading;
+ 	//hint text
+ 	irr::gui::IGUIStaticText* stHintMsg;
+diff --git a/gframe/menu_handler.cpp b/gframe/menu_handler.cpp
+index a132e11..335e112 100644
+--- a/gframe/menu_handler.cpp
++++ b/gframe/menu_handler.cpp
+@@ -604,7 +604,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
+ #endif
+ 				case ACTION_UPDATE_PROMPT:
+ 				case ACTION_SHOW_CHANGELOG:
+-					mainGame->wQuery->setRelativePosition(mainGame->ResizeWin(490, 200, 840, 340)); // from Game::OnResize
++					mainGame->wQuery->setRelativePosition(mainGame->ResizeWin(490, 185, 840, 355)); // from Game::OnResize
+ 				default:
+ 					break;
+ 				}

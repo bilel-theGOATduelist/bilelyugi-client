@@ -1,5 +1,8 @@
 name: Build BilelYugi client
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [lead-windows-v10]
 env:
   DEPENDENCIES_BASE_URL: https://github.com/edo9300/edopro-vcpkg-cache/releases/latest/download
 jobs:
@@ -34,6 +37,13 @@ jobs:
           git apply --check --ignore-whitespace ../kit/patch/bilelyugi_client_pyramid_phase.diff
           git apply --ignore-whitespace ../kit/patch/bilelyugi_client_pyramid_phase.diff
           git diff --stat
+      - name: Apply the Lead's window patch (colored windows, on top of Trinity's patch)
+        shell: bash
+        working-directory: edopro
+        run: |
+          git apply --check --ignore-whitespace ../kit/patch/bilelyugi_client_lead_windows.diff
+          git apply --ignore-whitespace ../kit/patch/bilelyugi_client_lead_windows.diff
+          git status --short
       - name: Fix Irrlicht C++ standard (the downloaded Irrlicht needs C++17)
         shell: bash
         working-directory: edopro
