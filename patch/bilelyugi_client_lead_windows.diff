@@ -1,3 +1,367 @@
+diff --git a/gframe/bilelyugi_fx.cpp b/gframe/bilelyugi_fx.cpp
+new file mode 100644
+index 0000000..756d824
+--- /dev/null
++++ b/gframe/bilelyugi_fx.cpp
+@@ -0,0 +1,358 @@
++//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead, v12): messages, big announcements, note boxes, phase buttons and the Pyramid window.
++//Scripts talk to this file with Duel.Hint:
++//  HINT_BANNER (231, player, text id)   a big announcement for that player only. Text = symbol + "TITLE|sentence". The symbol chooses the colour.
++//  HINT_PYRAMID (230, 0, data)          where the Pyramid cards are (see PyramidHint). Sent to everybody; it never holds a card number.
++#include <cmath>
++#include <algorithm>
++#include <cwctype>
++#include "game_config.h"
++#include <irrlicht.h>
++#include "game.h"
++#include "client_card.h"
++#include "client_field.h"
++#include "duelclient.h"
++#include "data_manager.h"
++#include "image_manager.h"
++#include "sound_manager.h"
++#include "bilelyugi_ui.h"
++#include "CGUITTFont/CGUITTFont.h"
++
++namespace ygo {
++
++using Rect = irr::core::recti;
++using Color = irr::video::SColor;
++using irr::s32;
++
++//---------------------------------------------------------------- pace of the messages (setting "Fast messages")
++int Game::MessageFrames(int frames) const { return gGameConfig->fast_messages ? frames : frames * 5 / 2; }
++void Game::WaitMessage(int frames, std::unique_lock<epro::mutex>& lock) {
++	signalFrame = MessageFrames(frames) * 1000 / 60;
++	frameSignal.Wait(lock);
++}
++//---------------------------------------------------------------- note box (the text that appears when the mouse rests on something)
++//the box is wrapped and always entirely inside the window. box = the thing it explains (a player's info box): the note goes under it; otherwise next to the mouse
++void Game::PlaceTip(const std::wstring& text, const Rect* box, irr::core::vector2di mouse) {
++	const s32 win_w = static_cast<s32>(window_size.Width), win_h = static_cast<s32>(window_size.Height), pad = Scale(10);
++	const auto lines = vexui::WrapText(textFont, text, std::min<s32>(win_w * 38 / 100, Scale(460)));
++	std::wstring all;
++	s32 w = 0;
++	for(const auto& l : lines) {
++		if(!all.empty())
++			all += L'\n';
++		all += l;
++		w = std::max(w, static_cast<s32>(textFont->getDimensionustring(l).Width));
++	}
++	const s32 h = static_cast<s32>(textFont->getDimensionustring(all).Height) + pad;
++	w += pad * 2;
++	s32 x, y;
++	if(box) {
++		x = (box->getCenter().X > (LeftPart() + win_w) / 2) ? box->LowerRightCorner.X - w : box->UpperLeftCorner.X;
++		y = box->LowerRightCorner.Y + Scale(4);
++	} else {
++		x = mouse.X - w - pad;
++		y = mouse.Y - h - pad;
++		if(x < 0) x = mouse.X + pad * 2;
++		if(y < 0) y = mouse.Y + pad * 2;
++	}
++	x = std::max<s32>(2, std::min(x, win_w - w - 2));
++	y = std::max<s32>(2, std::min(y, win_h - h - 2));
++	stTip->setRelativePosition(Rect(x, y, x + w, y + h));
++	stTip->setBackgroundColor(0xf4141824); //readable over everything, with every skin
++	stTip->setOverrideColor(0xfff6edd2);
++	stTip->setText(all.data());
++}
++//text of an effect that affects a player or a card. Many official cards have no such text in the card database (the game wrote "???"):
++//then the sentence is taken from the card's own text
++std::wstring Game::HintText(uint64_t desc) const {
++	const auto text = gDataManager->GetDesc(desc, dInfo.compat_mode);
++	if(text != DataManager::unknown_string)
++		return std::wstring{ text };
++	const auto code = static_cast<uint32_t>(dInfo.compat_mode ? desc >> 4 : desc >> 20);
++	const auto name = gDataManager->GetName(code);
++	if(name == DataManager::unknown_string)
++		return L"An effect applies to you";
++	const std::wstring card{ gDataManager->GetText(code) };
++	std::wstring found, clause;
++	const auto keep = [&found](std::wstring s) {
++		while(!s.empty() && (s.front() == L' ' || s.front() == L'\u25cf')) s.erase(0, 1);
++		std::wstring low = s;
++		for(auto& c : low) c = static_cast<wchar_t>(std::towlower(c));
++		if(low.rfind(L"also ", 0) == 0) s.erase(0, 5);
++		const bool limit = low.find(L"cannot") != std::wstring::npos || low.find(L"can only ") != std::wstring::npos || low.find(L"for the rest of this turn") != std::wstring::npos || low.find(L"until the end of") != std::wstring::npos;
++		const bool own = low.find(L"you can only use") != std::wstring::npos || low.find(L"you can only activate") != std::wstring::npos || low.find(L"cannot be ") == 0 || low.find(L"this card cannot") != std::wstring::npos || low.find(L"this card's") != std::wstring::npos;
++		if(limit && !own && (found.empty() || low.find(L"you cannot") != std::wstring::npos || low.find(L"for the rest of this turn") != std::wstring::npos))
++			found = s;
++	};
++	for(size_t i = 0; i < card.size(); ++i) {
++		const auto c = card[i];
++		if(c == L'\n' || c == L'\r' || (c == L'.' && (i + 1 >= card.size() || std::iswspace(card[i + 1]))) || c == L';' || (c == L',' && card.compare(i, 7, L", also ") == 0)) {
++			keep(clause);
++			clause.clear();
++		} else
++			clause += c;
++	}
++	keep(clause);
++	if(found.empty())
++		return epro::format(L"\"{}\" affects you (read the card)", name);
++	found[0] = static_cast<wchar_t>(std::towupper(found[0]));
++	return epro::format(L"\"{}\": {}", name, found);
++}
++//---------------------------------------------------------------- big announcement
++struct BannerLook { uint32_t dark, light; };
++static BannerLook LookOf(wchar_t symbol) {
++	switch(symbol) {
++	case 0xE901: return { 0xf0123a6b, 0xff79b6f5 }; //Vex Block
++	case 0xE904: return { 0xf0651421, 0xfff08a92 }; //Vex Attack
++	case 0xE90B: case 0xE90C: return { 0xf00f433d, 0xff7fd6c6 }; //Pyramid
++	case 0xE90E: return { 0xf05c1238, 0xfff08fbb }; //Summa
++	default: return { 0xf0331a75, 0xffbba0ff }; //Vex
++	}
++}
++void Game::ShowBanner(const std::wstring& text, std::unique_lock<epro::mutex>& lock) {
++	std::wstring s = text;
++	banner.symbol = 0;
++	if(!s.empty() && s[0] >= 0xE900 && s[0] < 0xE920) {
++		banner.symbol = s[0];
++		s.erase(0, 1);
++	}
++	const auto cut = s.find(L'|');
++	banner.title = s.substr(0, cut);
++	banner.line = (cut == std::wstring::npos) ? L"" : s.substr(cut + 1);
++	AddLog(banner.title + (banner.line.empty() ? L"" : L" " + banner.line));
++	banner.length = MessageFrames(48) * 1000 / 60;
++	banner.start = device->getTimer()->getTime();
++	//an announcement is useless when the place is out of the view: show the whole board during it, then come back
++	if(view_idx != 0 && view_back_at == 0) {
++		view_back[0] = field_zoom_goal; view_back[1] = field_cx_goal; view_back[2] = field_cy_goal; view_back_idx = view_idx;
++		SetFieldViewPreset(0);
++	}
++	if(view_idx == 0 && view_back[0] > 0.f)
++		view_back_at = banner.start + banner.length + (gGameConfig->fast_messages ? 1500 : 3500);
++	gSoundManager->PlaySoundEffect(banner.symbol == 0xE905 ? SoundManager::SFX::VEX_SET : banner.symbol == 0xE90E ? SoundManager::SFX::SUMMA : (banner.symbol == 0xE90B || banner.symbol == 0xE90C) ? SoundManager::SFX::PYRAMID : SoundManager::SFX::VEX_ABILITY);
++	signalFrame = banner.length;
++	frameSignal.Wait(lock);
++}
++void Game::DrawBanner() {
++	const uint32_t now = device->getTimer()->getTime();
++	if(view_back_at && now > view_back_at) { //back to the view the player had, unless he moved it himself
++		if(view_idx == 0 && dInfo.isInDuel) {
++			view_idx = view_back_idx;
++			SetFieldView(view_back[0], view_back[1], view_back[2]);
++		}
++		view_back_at = 0; view_back[0] = 0.f;
++	}
++	if(!banner.length || now < banner.start)
++		return;
++	const float t = static_cast<float>(now - banner.start), len = static_cast<float>(banner.length);
++	if(t > len) {
++		banner.length = 0;
++		return;
++	}
++	const float in = std::min(1.f, t / 220.f), out = std::min(1.f, (len - t) / 220.f), a = std::min(in, out), ease = 1.f - (1.f - in) * (1.f - in) * (1.f - in);
++	const auto look = LookOf(banner.symbol);
++	const auto Alpha = [a](uint32_t c) { Color k(c); k.setAlpha(static_cast<uint32_t>(k.getAlpha() * a)); return k; };
++	const auto field = FieldRect();
++	const int half = Scale(56), cy = field.getCenter().Y;
++	driver->draw2DRectangle(Alpha(0x78000000), field); //the field gets darker: something important happens
++	const Rect band(field.UpperLeftCorner.X, cy - half, field.LowerRightCorner.X, cy + half);
++	const int mid = band.getCenter().X;
++	const Color dark = Alpha(look.dark), light = Alpha(look.light);
++	Color none(look.dark); none.setAlpha(static_cast<uint32_t>(90 * a));
++	driver->draw2DRectangle(Rect(band.UpperLeftCorner.X, band.UpperLeftCorner.Y, mid, band.LowerRightCorner.Y), none, dark, none, dark);
++	driver->draw2DRectangle(Rect(mid, band.UpperLeftCorner.Y, band.LowerRightCorner.X, band.LowerRightCorner.Y), dark, none, dark, none);
++	Color fade(look.light); fade.setAlpha(0);
++	const int run = static_cast<int>(band.getWidth() / 2 * ease);
++	for(const int y : { band.UpperLeftCorner.Y, band.LowerRightCorner.Y - 3 }) { //two lines of light that open from the middle
++		driver->draw2DRectangle(Rect(mid - run, y, mid, y + 3), fade, light, fade, light);
++		driver->draw2DRectangle(Rect(mid, y, mid + run, y + 3), light, fade, light, fade);
++	}
++	const int tw = static_cast<int>(bannerFont->getDimensionustring(banner.title).Width), icon = banner.symbol ? Scale(64) : 0, gap = icon ? Scale(16) : 0;
++	const int lw = static_cast<int>(vexTitleFont->getDimensionustring(banner.line).Width);
++	const int total = icon + gap + std::max(tw, lw), slide = static_cast<int>((1.f - ease) * Scale(160));
++	const int x = mid - total / 2 - slide;
++	if(icon) {
++		const float beat = 1.f + 0.10f * std::exp(-t / 260.f) * std::cos(t / 45.f);
++		const int s = static_cast<int>(icon * beat / 2);
++		vexui::ButtonFace::draw_icon(banner.symbol, Rect(x + icon / 2 - s, cy - s, x + icon / 2 + s, cy + s), field);
++	}
++	const int text_x = x + icon + gap, lh = Scale(36);
++	const Rect r1(text_x, cy - Scale(34), field.LowerRightCorner.X, cy - Scale(34) + lh), r2(text_x, cy + Scale(6), field.LowerRightCorner.X, cy + Scale(30));
++	bannerFont->drawustring(banner.title, r1 + irr::core::vector2di(2, 2), Alpha(0xff000000), false, true, &field);
++	bannerFont->drawustring(banner.title, r1, Alpha(0xffffffff), false, true, &field);
++	vexTitleFont->drawustring(banner.line, r2 + irr::core::vector2di(1, 1), Alpha(0xff000000), false, true, &field);
++	vexTitleFont->drawustring(banner.line, r2, Alpha(0xffffe9b0), false, true, &field);
++}
++//---------------------------------------------------------------- the Pyramid: which card is where
++//data: bits 0-3 kind. 1 = one card: bit 4 player of the banished pile, bit 5 owner of the Pyramid, 8-15 layer, 16-23 slot, 32-47 place in the pile
++//2 = the next cards go to the Pyramid of the player in bit 5.  3 = number of layers (bits 8-15) of the Pyramid of bit 5.  4 = locks of the player in bit 5: bit 8 Build, bit 9 Claim
++void Game::PyramidHint(uint64_t data) {
++	const int kind = data & 0xf, owner = LocalPlayer((data >> 5) & 1), n = (data >> 8) & 0xff;
++	if(kind == 1) {
++		auto* c = dField.GetCard(LocalPlayer((data >> 4) & 1), LOCATION_REMOVED, (data >> 32) & 0xffff);
++		if(c) {
++			c->py = true;
++			c->py_owner = owner; c->py_layer = n; c->py_slot = (data >> 16) & 0xff;
++		}
++	} else if(kind == 2)
++		py_dest = owner;
++	else if(kind == 3)
++		py_tier[owner] = n;
++	else if(kind == 4)
++		py_lock[owner] = n;
++}
++int Game::GetPyramidCount(int p) { //cards of the Pyramid of player p (a card may lie in the banished pile of the other player)
++	int n = 0;
++	for(auto& pile : dField.remove)
++		for(auto* c : pile)
++			n += c && c->IsPyramidHidden() && c->PyOwner() == p;
++	return n;
++}
++int Game::GetPyramidPile(int p) { //Pyramid cards in the banished pile of player p, whoever owns the Pyramid
++	int n = 0;
++	for(auto* c : dField.remove[p])
++		n += c && c->IsPyramidHidden();
++	return n;
++}
++int Game::GetPyramidLayers(int p) {
++	if(py_tier[p] > 0)
++		return py_tier[p];
++	int layers = 0;
++	while(layers * (layers + 1) / 2 < GetPyramidCount(p))
++		++layers;
++	return layers;
++}
++void Game::OpenPyramidWindow(int p) {
++	pyramidView = p;
++	py_hover = nullptr;
++	if(!py_seen.empty())
++		wPyramid->setText(p == 0 ? L"Pyramid: look at your cards. Close when you are ready" : L"Pyramid: look at your opponent's cards. Close when you are ready");
++	else
++	wPyramid->setText(p == 0 ? L"Pyramid: your cards stay face-down until you Claim" : L"Pyramid: your opponent's cards");
++	const auto field = FieldRect(); //over the field, never over the card information
++	const auto size = wPyramid->getRelativePosition().getSize();
++	wPyramid->setRelativePosition(irr::core::vector2di(std::max(LeftPart() + 4, field.getCenter().X - size.Width / 2), std::max(4, (static_cast<s32>(window_size.Height) - size.Height) / 2 - Scale(20))));
++	wPyramid->setVisible(true);
++	env->setFocus(wPyramid);
++}
++void Game::DrawPyramidWindow() {
++	if(!dInfo.isInDuel || is_building || is_siding) {
++		for(int p = 0; p < 2; ++p) {
++			btnPyZone[p]->setVisible(false);
++			py_tier[p] = py_lock[p] = 0;
++		}
++		wPyramid->setVisible(false);
++		py_seen.clear();
++		if(std::exchange(py_wait, false))
++			actionSignal.Set();
++		return;
++	}
++	if(!wPyramid->isVisible())
++		return;
++	const int p = pyramidView, layers = GetPyramidLayers(p);
++	const auto win = wPyramid->getAbsolutePosition();
++	const Rect area(win.UpperLeftCorner.X + Scale(16), win.UpperLeftCorner.Y + Scale(60), win.LowerRightCorner.X - Scale(16), win.LowerRightCorner.Y - Scale(64));
++	const Color shadow(0xff000000), gold(0xffe0b95f);
++	const auto Text = [&](const std::wstring& s, const Rect& r, Color c, bool hc) {
++		textFont->drawustring(s, r + irr::core::vector2di(1, 1), shadow, hc, true, &win);
++		textFont->drawustring(s, r, c, hc, true, &win);
++	};
++	if(layers == 0) {
++		Text(L"This Pyramid is empty", area, 0xffd8dce4, true);
++		return;
++	}
++	std::map<int, ClientCard*> at;
++	for(auto& pile : dField.remove)
++		for(auto* c : pile)
++			if(c && c->IsPyramidHidden() && c->PyOwner() == p && c->py_layer)
++				at[c->py_layer * 100 + c->py_slot] = c;
++	const int shown = std::max(layers, 3), label = Scale(62);
++	const Rect tri(area.UpperLeftCorner.X + label, area.UpperLeftCorner.Y, area.LowerRightCorner.X - label, area.LowerRightCorner.Y);
++	const float ch = std::min({ static_cast<float>(tri.getHeight()) / shown, static_cast<float>(tri.getWidth()) / shown / 0.74f, static_cast<float>(Scale(118)) }), cw = ch * 0.74f;
++	const float top = tri.UpperLeftCorner.Y + (tri.getHeight() - ch * layers) / 2.f, cx = static_cast<float>(tri.getCenter().X);
++	const float pulse = 0.5f + 0.5f * std::sin(device->getTimer()->getTime() / 260.f);
++	const auto mouse = vexui::ButtonFace::mouse;
++	ClientCard* hover = nullptr;
++	for(int k = 1; k <= layers; ++k) {
++		const float y = top + (k - 1) * ch, x0 = cx - cw * k / 2.f;
++		//the step of stone behind the layer
++		const Rect step(static_cast<s32>(x0 - cw * 0.16f), static_cast<s32>(y), static_cast<s32>(x0 + cw * (k + 0.16f)), static_cast<s32>(y + ch));
++		driver->draw2DRectangle(step, 0xff3c3322, 0xff3c3322, 0xff241d12, 0xff241d12);
++		driver->draw2DRectangle(0xff8a7440, Rect(step.UpperLeftCorner.X, step.UpperLeftCorner.Y, step.LowerRightCorner.X, step.UpperLeftCorner.Y + 1));
++		Text(epro::format(L"Layer {}", k), Rect(area.UpperLeftCorner.X, static_cast<s32>(y), area.UpperLeftCorner.X + label, static_cast<s32>(y + ch)), 0xffc9b98c, false);
++		for(int j = 1; j <= k; ++j) {
++			const float x = x0 + (j - 1) * cw, m = ch * 0.04f;
++			const Rect r(static_cast<s32>(x + m), static_cast<s32>(y + m), static_cast<s32>(x + cw - m), static_cast<s32>(y + ch - m));
++			const auto it = at.find(k * 100 + j);
++			if(it == at.end()) { //a hole
++				driver->draw2DRectangle(0xb0000000, r);
++				driver->draw2DRectangleOutline(r, Color(static_cast<uint32_t>(120 + 120 * pulse), 224, 90, 70));
++				if(ch > Scale(40)) Text(L"hole", r, 0xffe59a86, true);
++				continue;
++			}
++			auto* c = it->second;
++			auto* pic = c->py_known ? imageManager.GetTextureCard(c->py_known, imgType::ART) : imageManager.tCover[c->controler];
++			if(pic)
++				imageManager.draw2DImageFilterScaled(pic, r, Rect(irr::core::vector2di(0, 0), irr::core::dimension2di(pic->getOriginalSize())), &win, nullptr, true);
++			const bool in = r.isPointInside(mouse);
++			if(in) hover = c;
++			if(c->controler != p) //a card of the other player lies in this Pyramid
++				driver->draw2DRectangleOutline(Rect(r.UpperLeftCorner.X - 1, r.UpperLeftCorner.Y - 1, r.LowerRightCorner.X + 1, r.LowerRightCorner.Y + 1), 0xffc46cff);
++			if(in || c->py_known)
++				driver->draw2DRectangleOutline(r, in ? Color(0xffffffff) : gold);
++			if(py_seen.count(c)) { //shown right now
++				const Color glow(static_cast<uint32_t>(90 + 165 * pulse), 255, 230, 140);
++				for(int i = 1; i <= 3; ++i)
++					driver->draw2DRectangleOutline(Rect(r.UpperLeftCorner.X - i, r.UpperLeftCorner.Y - i, r.LowerRightCorner.X + i, r.LowerRightCorner.Y + i), glow);
++			}
++		}
++	}
++	if(hover != py_hover) {
++		py_hover = hover;
++		if(hover && hover->py_known)
++			ShowCardInfo(hover->py_known);
++	}
++	const int cards = GetPyramidCount(p), holes = std::max(0, layers * (layers + 1) / 2 - cards);
++	std::wstring info = epro::format(L"{} card{}", cards, cards == 1 ? L"" : L"s");
++	if(holes) info += epro::format(L"   |   {} hole{}: no Claim", holes, holes == 1 ? L"" : L"s");
++	if(py_lock[p] & 1) info += L"   |   Build is locked";
++	if(py_lock[p] & 2) info += L"   |   Claim is locked";
++	Text(info, Rect(area.UpperLeftCorner.X, win.LowerRightCorner.Y - Scale(62), area.LowerRightCorner.X, win.LowerRightCorner.Y - Scale(44)), 0xffffe3a0, true);
++}
++
++}
++
++//---------------------------------------------------------------- phase buttons
++namespace vexui {
++
++using Rect = irr::core::recti;
++using irr::video::SColor;
++using irr::s32;
++
++PhaseFace::PhaseFace(irr::gui::IGUIEnvironment* env, irr::gui::IGUIButton* button, irr::gui::IGUIFont* f, const wchar_t* _full, uint32_t _color) :
++	IGUIElement(irr::gui::EGUIET_ELEMENT, env, button, -1, Rect(0, 0, 1, 1)), font(f), full(_full), color(_color) {
++	for(const wchar_t* c = button->getText(); c && *c; ++c)
++		brief += (*c >= 0xff01 && *c <= 0xff5e) ? static_cast<wchar_t>(*c - 0xfee0) : *c;
++	setNotClipped(true);
++	drop();
++}
++void PhaseFace::draw() {
++	if(!IsVisible || !Parent)
++		return;
++	auto* driver = Environment->getVideoDriver();
++	const Rect r = Parent->getAbsolutePosition(), clip = Parent->getAbsoluteClippingRect();
++	const auto* button = static_cast<irr::gui::IGUIButton*>(Parent);
++	const bool on = Parent->isEnabled(), hover = on && r.isPointInside(ButtonFace::mouse), now = !on && button->isPressed();
++	const SColor base(on ? color : 0xff1b1e27);
++	const auto Tone = [&](uint32_t with, float d) { return base.getInterpolated(SColor(with), 1.f - d); };
++	const SColor t = Tone(0xffffffff, hover ? 0.30f : on ? 0.12f : 0.05f), b = Tone(0xff000000, hover ? 0.05f : 0.35f);
++	driver->draw2DRectangle(r, t, t, b, b, &clip);
++	const SColor edge(hover ? 0xffffffff : on ? 0xffe0b95f : now ? 0xffa58a4c : 0xff454b5a);
++	const auto& p = r.UpperLeftCorner; const auto& q = r.LowerRightCorner;
++	driver->draw2DRectangle(edge, Rect(p.X, p.Y, q.X, p.Y + 1), &clip); driver->draw2DRectangle(edge, Rect(p.X, q.Y - 1, q.X, q.Y), &clip);
++	driver->draw2DRectangle(edge, Rect(p.X, p.Y, p.X + 1, q.Y), &clip); driver->draw2DRectangle(edge, Rect(q.X - 1, p.Y, q.X, q.Y), &clip);
++	const auto& text = (static_cast<s32>(font->getDimension(full.data()).Width) + 8 <= r.getWidth()) ? full : brief;
++	font->draw(text.data(), r + irr::core::vector2di(1, 1), SColor(0xc0000000), true, true, &clip);
++	font->draw(text.data(), r, SColor(on ? 0xffffffff : now ? 0xffe8cf8c : 0xff8a90a0), true, true, &clip);
++}
++
++}
 diff --git a/gframe/bilelyugi_ui.cpp b/gframe/bilelyugi_ui.cpp
 new file mode 100644
 index 0000000..66dfafc
@@ -225,15 +589,16 @@ index 0000000..66dfafc
 +}
 diff --git a/gframe/bilelyugi_ui.h b/gframe/bilelyugi_ui.h
 new file mode 100644
-index 0000000..55da3c9
+index 0000000..054e9a8
 --- /dev/null
 +++ b/gframe/bilelyugi_ui.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,81 @@
 +#ifndef BILELYUGI_UI_H
 +#define BILELYUGI_UI_H
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows. Two decorations that never take the mouse:
 +// WindowPanel = first child of a window: coloured title bar (line 1: the KIND of window, lines 2-3: what just happened), body and border
 +// ButtonFace  = child of a button: colour and symbol by its meaning (when the first character of its text is one of our symbols U+E900..)
++#include <cstdint>
 +#include <functional>
 +#include <string>
 +#include <vector>
@@ -282,6 +647,18 @@ index 0000000..55da3c9
 +	std::wstring kind, what, default_title;
 +};
 +
++//button of a phase: full name when it fits, gold border = you can click, gold text = the current phase
++class PhaseFace final : public irr::gui::IGUIElement {
++public:
++	PhaseFace(irr::gui::IGUIEnvironment* env, irr::gui::IGUIButton* button, irr::gui::IGUIFont* font, const wchar_t* full, uint32_t color);
++	bool isPointInside(const irr::core::vector2d<irr::s32>&) const override { return false; }
++	void draw() override;
++private:
++	irr::gui::IGUIFont* font;
++	std::wstring full, brief;
++	uint32_t color;
++};
++
 +class ButtonFace final : public irr::gui::IGUIElement {
 +public:
 +	ButtonFace(irr::gui::IGUIEnvironment* env, irr::gui::IGUIButton* button, const Fonts& fonts, wchar_t icon = 0); //icon = symbol of a button whose text has none
@@ -299,10 +676,10 @@ index 0000000..55da3c9
 +#endif
 diff --git a/gframe/bilelyugi_view.cpp b/gframe/bilelyugi_view.cpp
 new file mode 100644
-index 0000000..1ce08b5
+index 0000000..8e57407
 --- /dev/null
 +++ b/gframe/bilelyugi_view.cpp
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,433 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): THE BOARD VIEW. One place for everything that depends on the camera.
 +//
 +//THE SCREEN IS CUT IN FIXED PARTS (see Tray and FieldRect), like a window looking at the board:
@@ -393,6 +770,13 @@ index 0000000..1ce08b5
 +Rect Game::FieldRect() const {
 +	return { LeftPart(), Tray(1).LowerRightCorner.Y, static_cast<irr::s32>(window_size.Width), Tray(0).UpperLeftCorner.Y };
 +}
++//part of the field where the board is placed: without the column of phase buttons, when that setting is on
++static Rect ViewRect() {
++	auto r = mainGame->FieldRect();
++	if(gGameConfig->alternative_phase_layout)
++		r.LowerRightCorner.X -= mainGame->ResizeX(56);
++	return r;
++}
 +//---------------------------------------------------------------- the views
 +static float SolveCy(float zoom, float by, float py, float px, const irr::core::dimension2du& win) { //camera y so that the row "by" is at the pixel row "py"
 +	return by - Unproject(px, py, zoom, win).Y;
@@ -401,11 +785,11 @@ index 0000000..1ce08b5
 +	const auto win = window_size;
 +	if(win.Width < 100 || win.Height < 100)
 +		return;
-+	const uint32_t key = win.Width * 7919u + win.Height * 31u + (gGameConfig->topdown_view ? 3u : 0u) + (gGameConfig->keep_aspect_ratio ? 1u : 0u) + (ChatLine() ? 1000003u : 0u);
++	const uint32_t key = win.Width * 7919u + win.Height * 31u + (gGameConfig->topdown_view ? 3u : 0u) + (gGameConfig->keep_aspect_ratio ? 1u : 0u) + (ChatLine() ? 1000003u : 0u) + (gGameConfig->alternative_phase_layout ? 2000003u : 0u);
 +	if(key == view_key)
 +		return;
 +	view_key = key;
-+	const auto r = FieldRect();
++	const auto r = ViewRect();
 +	const float px = r.getCenter().X, top = r.UpperLeftCorner.Y + 5.f, bottom = r.LowerRightCorner.Y - 5.f;
 +	const float left = r.UpperLeftCorner.X + 6.f, right = r.LowerRightCorner.X - 6.f;
 +	const auto CenterX = [&](float zoom) { return BOARD_CX - FIELD_X - Unproject(px, (top + bottom) / 2.f, zoom, win).X; };
@@ -437,7 +821,7 @@ index 0000000..1ce08b5
 +	const float all = view_zoom[0];
 +	zoom = std::min(std::max(zoom, all * VIEW_MIN), all);
 +	//the board cannot leave the screen: the further in, the more it can move
-+	const auto r = FieldRect();
++	const auto r = ViewRect();
 +	const auto EdgeY = [&](float by, float py) { return SolveCy(zoom, by, py, r.getCenter().X, win); };
 +	const float cy1 = EdgeY(-BOARD_HALF, r.UpperLeftCorner.Y + 5.f), cy2 = EdgeY(BOARD_HALF, r.LowerRightCorner.Y - 5.f);
 +	const float mid = BOARD_CX - FIELD_X - Unproject(r.getCenter().X, r.getCenter().Y, zoom, win).X;
@@ -536,6 +920,7 @@ index 0000000..1ce08b5
 +	m.TextureLayer[0].BilinearFilter = false;
 +	m.TextureLayer[0].TrilinearFilter = true;
 +	m.TextureLayer[0].AnisotropicFilter = 8;
++	m.setFlag(irr::video::EMF_ZWRITE_ENABLE, false); //pictures of the board never hide a card
 +	return m;
 +}
 +static void BoardQuad(irr::video::IVideoDriver* driver, float x1, float y1, float x2, float y2, float z, float u1 = 0.f, float u2 = 1.f) {
@@ -544,7 +929,8 @@ index 0000000..1ce08b5
 +	driver->drawVertexPrimitiveList(q, 4, matManager.iRectangle, 2);
 +}
 +irr::video::ITexture* Game::BoardTexture(BoardPic pic) {
-+	static const epro::path_char* const NAMES[] = { EPRO_TEXT("zone_monster"), EPRO_TEXT("zone_spell"), EPRO_TEXT("zone_lit"), EPRO_TEXT("turn_medal"), EPRO_TEXT("turn_digits"), EPRO_TEXT("py_zone") };
++	static const epro::path_char* const NAMES[] = { EPRO_TEXT("zone_monster"), EPRO_TEXT("zone_spell"), EPRO_TEXT("zone_lit"), EPRO_TEXT("turn_medal"), EPRO_TEXT("turn_digits"), EPRO_TEXT("py_zone"),
++		EPRO_TEXT("board"), EPRO_TEXT("zone_main0"), EPRO_TEXT("zone_main1"), EPRO_TEXT("zone_st0"), EPRO_TEXT("zone_st1"), EPRO_TEXT("zone_extra"), EPRO_TEXT("zone_deck"), EPRO_TEXT("zone_grave"), EPRO_TEXT("zone_banished"), EPRO_TEXT("zone_field"), EPRO_TEXT("zone_new") };
 +	auto& t = board_pics[pic];
 +	if(!t.second) {
 +		t.second = true;
@@ -560,23 +946,84 @@ index 0000000..1ce08b5
 +	driver->setMaterial(BoardMaterial(BoardTexture(pic), alpha));
 +	BoardQuad(driver, x1, y1, x2, y2, 0.003f);
 +}
++static void ZoneQuad(irr::video::IVideoDriver* driver, const irr::video::S3DVertex* v, float z, float grow = 0.f) {
++	const auto& a = v[0].Pos; const auto& b = v[3].Pos;
++	BoardQuad(driver, std::min(a.X, b.X) - grow, std::min(a.Y, b.Y) - grow, std::max(a.X, b.X) + grow, std::max(a.Y, b.Y) + grow, z);
++}
++//THE BOARD: one mat (textures/bilelyugi/board.png) and one family of zone pictures, so that the normal zones, the Vex zones and the piles are one unit.
++//Every zone is placed by the vertices of the game, so all the field types work. To change the look, change the pictures.
++void Game::DrawBoardMat() {
++	driver->setTransform(irr::video::ETS_WORLD, irr::core::IdentityMatrix);
++	driver->setMaterial(BoardMaterial(BoardTexture(BP_BOARD)));
++	BoardQuad(driver, -1.05f, -5.68f, 8.95f, 5.68f, -0.004f);
++}
++void Game::DrawBoardZones() {
++	driver->setTransform(irr::video::ETS_WORLD, irr::core::IdentityMatrix);
++	const auto Use = [&](BoardPic pic) { driver->setMaterial(BoardMaterial(BoardTexture(pic))); };
++	const bool three = dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
++	const int c1 = three ? 1 : 0, c2 = three ? 4 : 5;
++	for(int p = 0; p < 2; ++p) {
++		Use(p ? BP_MAIN1 : BP_MAIN0);
++		for(int i = c1; i < c2; ++i) ZoneQuad(driver, matManager.vFieldMzone[p][i], 0.001f);
++		Use(p ? BP_ST1 : BP_ST0);
++		for(int i = c1; i < c2; ++i) ZoneQuad(driver, matManager.getSzone()[p][i], 0.001f);
++		Use(BP_DECK);
++		ZoneQuad(driver, matManager.getDeck()[p], 0.001f); ZoneQuad(driver, matManager.getExtra()[p], 0.001f);
++		if(dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE)) { ZoneQuad(driver, matManager.getSzone()[p][6], 0.001f); ZoneQuad(driver, matManager.getSzone()[p][7], 0.001f); }
++		Use(BP_GRAVE); ZoneQuad(driver, matManager.getGrave()[p], 0.001f);
++		Use(BP_BANISHED); ZoneQuad(driver, matManager.getRemove()[p], 0.001f);
++		Use(BP_FIELD); ZoneQuad(driver, matManager.getSzone()[p][5], 0.001f);
++	}
++	if(dInfo.HasFieldFlag(DUEL_EMZONE)) {
++		Use(BP_EXTRA_M);
++		ZoneQuad(driver, matManager.vFieldMzone[0][5], 0.001f); ZoneQuad(driver, matManager.vFieldMzone[0][6], 0.001f);
++	}
++}
++void Game::VexArrival(int player, int location, int sequence) {
++	const int i = location == LOCATION_MZONE ? sequence - 7 : sequence - 8 + 5;
++	if(player >= 0 && player < 2 && i >= 0 && i < 10)
++		vex_arrival[player][i] = device->getTimer()->getTime();
++}
 +void Game::DrawVexZones() {
 +	driver->setTransform(irr::video::ETS_WORLD, irr::core::IdentityMatrix);
-+	const float pulse = 0.5f + 0.5f * std::sin(device->getTimer()->getTime() / 250.0f);
-+	const auto Zone = [&](const irr::video::S3DVertex* v, float z) {
-+		const auto& a = v[0].Pos; const auto& b = v[3].Pos;
-+		BoardQuad(driver, std::min(a.X, b.X), std::min(a.Y, b.Y), std::max(a.X, b.X), std::max(a.Y, b.Y), z);
-+	};
++	const uint32_t now = device->getTimer()->getTime();
++	const float pulse = 0.5f + 0.5f * std::sin(now / 250.0f);
++	const auto Zone = [&](const irr::video::S3DVertex* v, float z) { ZoneQuad(driver, v, z); };
++	const auto VexZone = [](int p, int i) { return i < 5 ? matManager.vFieldMzone[p][7 + i] : matManager.getSzone()[p][8 + i - 5]; };
 +	for(int kind = 0; kind < 2; ++kind) {
 +		driver->setMaterial(BoardMaterial(BoardTexture(kind ? BP_ZONE_SPELL : BP_ZONE_MONSTER)));
 +		for(int p = 0; p < 2; ++p)
 +			for(int i = 0; i < 5; ++i)
-+				Zone(kind == 0 ? matManager.vFieldMzone[p][7 + i] : matManager.getSzone()[p][8 + i], 0.002f);
++				Zone(VexZone(p, kind * 5 + i), 0.002f);
++	}
++	//a card that was just Vex-set: a wave of light when it lands, then its zone keeps shining for a while (longer for the opponent's cards)
++	for(int p = 0; p < 2; ++p) {
++		for(int i = 0; i < 10; ++i) {
++			if(!vex_arrival[p][i]) continue;
++			const uint32_t age = now - vex_arrival[p][i], life = p ? 14000 : 3000;
++			const auto* card = i < 5 ? dField.mzone[p][7 + i] : dField.szone[p][8 + i - 5];
++			if(age > life || !card || !dInfo.isInDuel) { vex_arrival[p][i] = 0; continue; }
++			if(age < 700) {
++				const float k = age / 700.f;
++				driver->setMaterial(BoardMaterial(BoardTexture(BP_ZONE_NEW), 1.f - k));
++				ZoneQuad(driver, VexZone(p, i), 0.030f, 0.9f * k);
++			}
++			driver->setMaterial(BoardMaterial(BoardTexture(BP_ZONE_NEW), std::min(1.f, (life - age) / 2000.f) * (0.45f + 0.55f * pulse)));
++			ZoneQuad(driver, VexZone(p, i), 0.004f, 0.05f);
++		}
 +	}
 +	if(dField.vex_pick) { //the free zones the player can click
 +		driver->setMaterial(BoardMaterial(BoardTexture(BP_ZONE_LIT), 0.55f + 0.45f * pulse));
 +		for(const auto& o : dField.vex_pick_opts)
 +			Zone(std::get<1>(o) == LOCATION_MZONE ? matManager.vFieldMzone[0][std::get<2>(o)] : matManager.getSzone()[0][std::get<2>(o)], 0.004f);
++	}
++	if((dInfo.curMsg == MSG_SELECT_PLACE || dInfo.curMsg == MSG_SELECT_DISFIELD) && dField.selectable_field) { //the normal zones shine the same way
++		driver->setMaterial(BoardMaterial(BoardTexture(BP_ZONE_LIT), 0.45f + 0.35f * pulse));
++		for(int p = 0; p < 2; ++p) {
++			const uint32_t f = (dField.selectable_field & ~dField.selected_field) >> (p * 16);
++			for(int i = 0; i < 7; ++i) if(f & (1u << i)) Zone(matManager.vFieldMzone[p][i], 0.004f);
++			for(int i = 0; i < 8; ++i) if(f & (0x100u << i)) Zone(matManager.getSzone()[p][i], 0.004f);
++		}
 +	}
 +	//turn counter: a medal lying on the board, between the two Extra Monster Zones (it zooms and moves with the board)
 +	if(dInfo.turn > 0) {
@@ -598,32 +1045,37 @@ index 0000000..1ce08b5
 +		wPhase->setRelativePosition(Resize(970, 84, 1020, 344));
 +		return;
 +	}
++	//always the same comfortable size (they grew with the zoom before). On the middle row of the board while it is in view; when the player zooms or moves
++	//elsewhere they form one compact bar at the edge of the field, on the side where the middle row went
 +	const auto field = FieldRect();
 +	const auto at = [&](float x, float y) { return BoardToScreen(x, y); };
-+	const float unit = std::abs(at(BOARD_CX + 0.5f, 0.f).X - at(BOARD_CX - 0.5f, 0.f).X), row = std::abs(at(BOARD_CX, 0.5f).Y - at(BOARD_CX, -0.5f).Y);
 +	const bool emz = dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD) || dInfo.HasFieldFlag(DUEL_EMZONE);
-+	const int w = std::max(static_cast<int>(unit * (emz ? 0.9f : 0.78f)), ResizeX(34)), h = std::max(static_cast<int>(row * 0.36f), ResizeY(17));
++	const float unit = std::abs(at(BOARD_CX + 0.5f, 0.f).X - at(BOARD_CX - 0.5f, 0.f).X), row = std::abs(at(BOARD_CX, 0.5f).Y - at(BOARD_CX, -0.5f).Y);
++	const int w = std::min(std::max(static_cast<int>(unit * (emz ? 1.06f : 0.80f)), ResizeX(40)), ResizeX(78)), h = std::min(std::max(static_cast<int>(row * 0.38f), ResizeY(18)), ResizeY(24));
 +	wPhase->setRelativePosition(field); //the parent covers the field part (it is invisible and lets the mouse through)
-+	const auto put = [&](irr::gui::IGUIButton* b, float x, float y) {
-+		const auto c = at(x, y);
-+		int cx = static_cast<int>(c.X), cy = static_cast<int>(c.Y);
-+		cx = std::min(std::max(cx, field.UpperLeftCorner.X + w / 2 + 4), field.LowerRightCorner.X - w / 2 - 4);
-+		cy = std::min(std::max(cy, field.UpperLeftCorner.Y + h / 2 + 4), field.LowerRightCorner.Y - h / 2 - 4); //always reachable, also when the middle row is out of the view
++	const auto put = [&](irr::gui::IGUIButton* b, int cx, int cy) {
 +		const irr::core::vector2di o(cx - w / 2 - field.UpperLeftCorner.X, cy - h / 2 - field.UpperLeftCorner.Y);
 +		b->setRelativePosition(Rect(o.X, o.Y, o.X + w, o.Y + h));
 +	};
-+	const float mid = 0.36f;
-+	if(emz) {
-+		for(auto* b : { btnDP, btnPP, btnSP, btnShuffle })
-+			put(b, 1.75f, 0.f);
-+		for(auto* b : { btnM1, btnBP, btnM2 })
-+			put(b, BOARD_CX, mid);
-+		put(btnEP, 6.15f, 0.f);
-+		return;
++	struct Slot { std::initializer_list<irr::gui::IGUIButton*> buttons; float x, y; };
++	const float mid = 0.38f;
++	const Slot three[] = { { { btnDP, btnPP, btnSP, btnShuffle }, 1.72f, 0.f }, { { btnM1, btnBP, btnM2 }, BOARD_CX, mid }, { { btnEP }, 6.18f, 0.f } };
++	const Slot six[] = { { { btnDP, btnShuffle }, 1.55f, mid }, { { btnPP, btnSP }, 2.45f, mid }, { { btnM1 }, 3.35f, mid }, { { btnBP }, 4.25f, mid }, { { btnM2 }, 5.15f, mid }, { { btnEP }, 6.25f, mid } };
++	const Slot* slots = emz ? three : six;
++	const int count = emz ? 3 : 6;
++	bool in_view = true;
++	for(int i = 0; i < count; ++i) {
++		const auto c = at(slots[i].x, slots[i].y);
++		in_view = in_view && c.X - w / 2 > field.UpperLeftCorner.X + 4 && c.X + w / 2 < field.LowerRightCorner.X - 4 && c.Y - h / 2 > field.UpperLeftCorner.Y + 4 && c.Y + h / 2 < field.LowerRightCorner.Y - 4;
 +	}
-+	put(btnDP, 1.55f, mid); put(btnShuffle, 1.55f, mid);
-+	put(btnPP, 2.45f, mid); put(btnSP, 2.45f, mid);
-+	put(btnM1, 3.35f, mid); put(btnBP, 4.25f, mid); put(btnM2, 5.15f, mid); put(btnEP, 6.25f, mid);
++	const int gap = ResizeX(6), bar = w * count + gap * (count - 1);
++	const bool top = at(BOARD_CX, 0.f).Y < field.getCenter().Y;
++	const int bar_y = top ? field.UpperLeftCorner.Y + h / 2 + ResizeY(6) : field.LowerRightCorner.Y - h / 2 - ResizeY(6);
++	for(int i = 0; i < count; ++i) {
++		const auto c = at(slots[i].x, slots[i].y);
++		for(auto* b : slots[i].buttons)
++			in_view ? put(b, static_cast<int>(c.X), static_cast<int>(c.Y)) : put(b, field.getCenter().X - bar / 2 + w / 2 + i * (w + gap), bar_y);
++	}
 +}
 +//---------------------------------------------------------------- the frame around the field, and the hands
 +void Game::DrawTrays() {
@@ -662,7 +1114,7 @@ index 0000000..1ce08b5
 +
 +}
 diff --git a/gframe/client_card.h b/gframe/client_card.h
-index 3472ef3..5ecc9ea 100644
+index 3472ef3..4b47aff 100644
 --- a/gframe/client_card.h
 +++ b/gframe/client_card.h
 @@ -20,6 +20,7 @@ public:
@@ -673,7 +1125,7 @@ index 3472ef3..5ecc9ea 100644
  	irr::f32 curAlpha = 255;
  	irr::f32 dAlpha;
  	int32_t aniFrame;
-@@ -35,9 +36,10 @@ public:
+@@ -35,9 +36,15 @@ public:
  	bool is_highlighting;
  	bool is_reversed;
  	bool is_public;
@@ -682,15 +1134,79 @@ index 3472ef3..5ecc9ea 100644
  	bool py_from = false; //BILEL&&YUGI: the card is leaving the py zone (claim): it grows while it flies out
 -	bool IsPyramidHidden() const { return location == LOCATION_REMOVED && code == 0 && (position & POS_FACEDOWN) != 0; }
 +	bool py = false; //BILEL&&YUGI: the engine said (REASON_PYRAMID in MSG_MOVE) that the card is in the Pyramid; a normal face-down banish never sets it
++	int py_owner = -1; //whose Pyramid it is (it may differ from the pile it lies in), -1 = the player of the pile
++	int py_layer = 0, py_slot = 0; //place in the triangle, from 1; 0 = unknown
++	uint32_t py_known = 0; //face this player was allowed to see (Pyramid.See)
++	int PyOwner() const { return py_owner >= 0 ? py_owner : controler; }
 +	bool IsPyramidHidden() const { return location == LOCATION_REMOVED && py; }
++	uint32_t ShownCode() const { return IsPyramidHidden() ? py_known : code; } //in card lists: a Pyramid card stays face-down unless this player saw it
  	uint32_t code;
  	uint32_t chain_code;
  	uint32_t alias;
 diff --git a/gframe/client_field.cpp b/gframe/client_field.cpp
-index 9fb0908..273bd38 100644
+index 9fb0908..e772d60 100644
 --- a/gframe/client_field.cpp
 +++ b/gframe/client_field.cpp
-@@ -607,7 +607,7 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+@@ -376,12 +376,14 @@ void ClientField::ShowSelectCard(bool buttonok, bool chain) {
+ 		auto& curcard = selectable_cards[i];
+ 		curstring->enableOverrideColor(false);
+ 		// image
+-		if(curcard->code)
+-			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->code;
++		if(curcard->ShownCode())
++			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->ShownCode();
+ 		else if(conti_selecting)
+ 			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->chain_code;
+-		else
++		else {
++			mainGame->imageLoading.erase(mainGame->btnCardSelect[i]);
+ 			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
++		}
+ 		mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
+ 		mainGame->btnCardSelect[i]->setPressed(false);
+ 		mainGame->btnCardSelect[i]->setVisible(true);
+@@ -394,6 +396,8 @@ void ClientField::ShowSelectCard(bool buttonok, bool chain) {
+ 			else if(curcard->location == LOCATION_OVERLAY) {
+ 				text = epro::format(L"{}[{}]({})", gDataManager->FormatLocation(curcard->overlayTarget->location, curcard->overlayTarget->sequence),
+ 					curcard->overlayTarget->sequence + 1, curcard->sequence + 1);
++			} else if(curcard->IsPyramidHidden() && curcard->py_layer) { //BILEL&&YUGI
++				text = epro::format(L"Layer {} - card {}", curcard->py_layer, curcard->py_slot);
+ 			} else if(curcard->location) {
+ 				text = epro::format(L"{}[{}]", gDataManager->FormatLocation(curcard->location, curcard->sequence),
+ 					curcard->sequence + 1);
+@@ -466,10 +470,12 @@ void ClientField::ShowChainCard() {
+ 	for(size_t i = 0; i < ct; ++i) {
+ 		auto& curstring = mainGame->stCardPos[i];
+ 		auto& curcard = selectable_cards[i];
+-		if(curcard->code)
+-			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->code;
+-		else
++		if(curcard->ShownCode())
++			mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->ShownCode();
++		else {
++			mainGame->imageLoading.erase(mainGame->btnCardSelect[i]);
+ 			mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
++		}
+ 		mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
+ 		mainGame->btnCardSelect[i]->setPressed(false);
+ 		mainGame->btnCardSelect[i]->setVisible(true);
+@@ -523,10 +529,12 @@ void ClientField::ShowLocationCard() {
+ 		auto& curstring = mainGame->stDisplayPos[i];
+ 		auto& curcard = display_cards[i];
+ 		curstring->enableOverrideColor(false);
+-		if(curcard->code)
+-			mainGame->imageLoading[mainGame->btnCardDisplay[i]] = curcard->code;
+-		else
++		if(curcard->ShownCode())
++			mainGame->imageLoading[mainGame->btnCardDisplay[i]] = curcard->ShownCode();
++		else {
++			mainGame->imageLoading.erase(mainGame->btnCardDisplay[i]);
+ 			mainGame->btnCardDisplay[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
++		}
+ 		mainGame->btnCardDisplay[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
+ 		mainGame->btnCardDisplay[i]->setPressed(false);
+ 		mainGame->btnCardDisplay[i]->setVisible(true);
+@@ -607,7 +615,7 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
  		mainGame->btnOptionOK->setVisible(false);
  		for(size_t i = 0; i < 5; i++)
  			mainGame->btnOption[i]->setVisible(i < count);
@@ -699,7 +1215,7 @@ index 9fb0908..273bd38 100644
  		int oldheight = pos.LowerRightCorner.Y - pos.UpperLeftCorner.Y;
  		pos.UpperLeftCorner.Y = pos.UpperLeftCorner.Y + (oldheight - newheight) / 2;
  		pos.LowerRightCorner.Y = pos.UpperLeftCorner.Y + newheight;
-@@ -620,10 +620,20 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+@@ -620,10 +628,20 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
  		mainGame->btnOptionOK->setVisible(true);
  		for(int i = 0; i < 5; i++)
  			mainGame->btnOption[i]->setVisible(false);
@@ -721,7 +1237,19 @@ index 9fb0908..273bd38 100644
  	mainGame->PopupElement(mainGame->wOptions);
  }
  void ClientField::ReplaySwap() {
-@@ -701,8 +711,8 @@ void ClientField::RefreshAllCards() {
+@@ -665,6 +683,11 @@ void ClientField::ReplaySwap() {
+ 	std::swap(mainGame->dInfo.strLP[0], mainGame->dInfo.strLP[1]);
+ 	std::swap(mainGame->dInfo.current_player[0], mainGame->dInfo.current_player[1]);
+ 	std::swap(player_desc_hints[0], player_desc_hints[1]);
++	std::swap(mainGame->py_tier[0], mainGame->py_tier[1]);
++	std::swap(mainGame->py_lock[0], mainGame->py_lock[1]);
++	for(auto& pile : remove)
++		for(auto* c : pile)
++			if(c->py_owner >= 0) c->py_owner = 1 - c->py_owner;
+ 	for(auto& chit : chains) {
+ 		chit.controler = 1 - chit.controler;
+ 		chit.UpdateDrawCoordinates();
+@@ -701,8 +724,8 @@ void ClientField::RefreshAllCards() {
  }
  void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, uint32_t sequence, irr::core::vector3df* t) {
  	if ((location & (~LOCATION_OVERLAY)) == LOCATION_HAND) {
@@ -732,7 +1260,7 @@ index 9fb0908..273bd38 100644
  		t->Z = 0.03f;
  		return;
  	}
-@@ -751,39 +761,6 @@ void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, u
+@@ -751,39 +774,6 @@ void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, u
  	t->X = (loc[0].Pos.X + loc[1].Pos.X) / 2;
  	t->Y = (loc[0].Pos.Y + loc[2].Pos.Y) / 2;
  }
@@ -772,7 +1300,7 @@ index 9fb0908..273bd38 100644
  //BILEL&&YUGI Stage B: recompute the coordinates of the hand cards only (the board view moved)
  void ClientField::RefreshHands() {
  	for(const auto& _hand : hand) {
-@@ -798,9 +775,7 @@ void ClientField::RefreshHands() {
+@@ -798,9 +788,7 @@ void ClientField::RefreshHands() {
  	}
  }
  void ClientField::RefreshHandHitboxes() {
@@ -783,7 +1311,15 @@ index 9fb0908..273bd38 100644
  }
  void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df* t, irr::core::vector3df* r, bool setTrans) {
  	const int three_columns = mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
-@@ -894,65 +869,16 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+@@ -887,72 +875,23 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+ 		}
+ 		//BILEL&&YUGI: a Pyramid card (hidden banished card) lives in the py zone, so it flies there from the Main Deck and leaves from there
+ 		if(location == LOCATION_REMOVED && pcard->IsPyramidHidden() && controler <= 1) {
+-			mainGame->GetPyramidZoneCenter(controler, t->X, t->Y);
++			mainGame->GetPyramidZoneCenter(pcard->PyOwner(), t->X, t->Y);
+ 			t->Z = 0.02f;
+ 		}
+ 	} else {
  		auto ShouldCardShow = [pcard] {
  			return pcard->code && (!mainGame->dInfo.isReplay || !gGameConfig->hideHandsInReplays || pcard->is_public || pcard->is_hovered);
  		};
@@ -859,7 +1395,7 @@ index 9fb0908..273bd38 100644
  		if(gGameConfig->topdown_view) {
  			if(controler == 0)
  				*r = selfATK;
-@@ -967,32 +893,11 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+@@ -967,32 +906,11 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
  		} else if(!gGameConfig->topdown_view)
  			*r = handfaceup;
  	}
@@ -908,7 +1444,7 @@ index 6ef9e42..d934251 100644
  
  //special cards
 diff --git a/gframe/common.h b/gframe/common.h
-index c29f55b..3cdf491 100644
+index c29f55b..571ec91 100644
 --- a/gframe/common.h
 +++ b/gframe/common.h
 @@ -75,6 +75,7 @@
@@ -919,6 +1455,15 @@ index c29f55b..3cdf491 100644
  
  //Attributes
  #define ATTRIBUTE_EARTH  0x01
+@@ -391,6 +392,8 @@
+ #define PHASE_BATTLE        0x80
+ #define PHASE_MAIN2         0x100
+ #define PHASE_END           0x200
++#define HINT_PYRAMID 230 //BILEL&&YUGI: places of the Pyramid cards
++#define HINT_BANNER 231 //BILEL&&YUGI: big announcement for one player
+ #define PHASE_PYRAMID       0x400 //BILEL&&YUGI
+ 
+ //Options
 diff --git a/gframe/data_manager.cpp b/gframe/data_manager.cpp
 index 9407164..bbf4443 100644
 --- a/gframe/data_manager.cpp
@@ -986,13 +1531,14 @@ index 0ad250f..93b1471 100644
  		if(card->type & (cd->type & TYPE_LINK && cd->type & TYPE_MONSTER))
  			return true;
 diff --git a/gframe/drawing.cpp b/gframe/drawing.cpp
-index f81575f..4e69545 100644
+index f81575f..e73e1bd 100644
 --- a/gframe/drawing.cpp
 +++ b/gframe/drawing.cpp
-@@ -91,45 +91,7 @@ void Game::DrawBackGround() {
+@@ -90,46 +90,11 @@ void Game::DrawBackGround() {
+ 	};
  
  	//draw field
- 	DrawTextureRect(matManager.vField, DrawFieldSpell() ? imageManager.tFieldTransparent[three_columns][tfield] : imageManager.tField[three_columns][tfield]);
+-	DrawTextureRect(matManager.vField, DrawFieldSpell() ? imageManager.tFieldTransparent[three_columns][tfield] : imageManager.tField[three_columns][tfield]);
 -	//BILEL&&YUGI Stage B: the 10 vexed zones of each player (the field picture does not cover them): blue = monsters, red = Spells/Traps (Bilel's field layout)
 -	{
 -		driver->setMaterial(matManager.mSelField);
@@ -1032,11 +1578,15 @@ index f81575f..4e69545 100644
 -			}
 -		}
 -	}
++	(void)tfield;
++	DrawBoardMat(); //BILEL&&YUGI: one unified board (bilelyugi_view.cpp) instead of the picture of the field
++	DrawFieldSpell();
++	DrawBoardZones();
 +	DrawVexZones(); //BILEL&&YUGI: Vex zones and turn counter (bilelyugi_view.cpp)
  
  	driver->setMaterial(matManager.mBackLine);
  	//select field
-@@ -379,8 +341,6 @@ void Game::DrawCards() {
+@@ -379,8 +344,6 @@ void Game::DrawCards() {
  				DrawCard(pcard);
  		for(auto& pcard : dField.deck[p])
  			DrawCard(pcard);
@@ -1045,7 +1595,7 @@ index f81575f..4e69545 100644
  		for(auto& pcard : dField.grave[p])
  			DrawCard(pcard);
  		for(auto& pcard : dField.remove[p]) {
-@@ -402,7 +362,7 @@ void Game::DrawCard(ClientCard* pcard) {
+@@ -402,14 +365,14 @@ void Game::DrawCard(ClientCard* pcard) {
  			pcard->mTransform.setTranslation(pcard->curPos);
  			pcard->mTransform.setRotationRadians(pcard->curRot);
  			if(pcard->location == LOCATION_HAND)
@@ -1054,7 +1604,33 @@ index f81575f..4e69545 100644
  		}
  		if(pcard->is_fading)
  			pcard->curAlpha += pcard->dAlpha * movetime;
-@@ -606,6 +566,46 @@ void Game::DrawMisc() {
+ 		pcard->aniFrame -= movetime;
+ 		if(pcard->aniFrame <= 0) {
+ 			if(pcard->is_moving && pcard->location == LOCATION_REMOVED && pcard->IsPyramidHidden() && pcard->controler <= 1)
+-				pyFlashTime[pcard->controler] = device->getTimer()->getTime() + 1; //BILEL&&YUGI: a card arrived in the py zone: flash
++				pyFlashTime[pcard->PyOwner()] = device->getTimer()->getTime() + 1; //BILEL&&YUGI: a card arrived in the py zone: flash
+ 			pcard->py_from = false;
+ 			pcard->aniFrame = 0;
+ 			pcard->is_moving = false;
+@@ -424,7 +387,7 @@ void Game::DrawCard(ClientCard* pcard) {
+ 	if(pcard->is_moving && pcard->controler <= 1 && (pcard->py_from || (pcard->location == LOCATION_REMOVED && pcard->IsPyramidHidden()))) {
+ 		//BILEL&&YUGI: the card shrinks while it flies into the py zone and grows while it flies out of it
+ 		float zx, zy, zhw;
+-		GetPyramidZoneCenter(pcard->controler, zx, zy, &zhw);
++		GetPyramidZoneCenter(pcard->PyOwner(), zx, zy, &zhw);
+ 		const float d = std::sqrt((pcard->curPos.X - zx) * (pcard->curPos.X - zx) + (pcard->curPos.Y - zy) * (pcard->curPos.Y - zy));
+ 		const float scale = 0.3f + 0.7f * std::min(1.0f, d / (zhw * 7.0f));
+ 		irr::core::matrix4 scaleMat;
+@@ -434,7 +397,7 @@ void Game::DrawCard(ClientCard* pcard) {
+ 			//deck -> py zone: the card first rises above the pile and then comes down into the zone (an arc),
+ 			//so it never looks as if it came out of the middle of the pile
+ 			float ax, ay, ahw, ahh, deckdist;
+-			GetPyramidZoneCenter(pcard->controler, ax, ay, &ahw, &ahh, &deckdist);
++			GetPyramidZoneCenter(pcard->PyOwner(), ax, ay, &ahw, &ahh, &deckdist);
+ 			const float s = (deckdist > 0.001f) ? std::max(0.0f, std::min(1.0f, 1.0f - d / deckdist)) : 1.0f;
+ 			const float lift = 0.7f * std::sin(irr::core::PI * s);
+ 			worldTransform.setTranslation(worldTransform.getTranslation() + irr::core::vector3df(0.0f, 0.0f, lift));
+@@ -606,6 +569,52 @@ void Game::DrawMisc() {
  		driver->setTransform(irr::video::ETS_WORLD, it);
  		driver->drawVertexPrimitiveList(matManager.vChainNum, 4, matManager.iRectangle, 2);
  	}
@@ -1080,8 +1656,8 @@ index f81575f..4e69545 100644
 +			DrawStackIndicator(gDataManager->GetNumString(dField.deck[p].size()), matManager.getDeck()[p], (p == 1));
 +		if (dField.grave[p].size())
 +			DrawStackIndicator(gDataManager->GetNumString(dField.grave[p].size()), matManager.getGrave()[p], (p == 1));
-+		if (dField.remove[p].size() > static_cast<size_t>(GetPyramidCount(p))) //BILEL&&YUGI: Pyramid cards are not counted as banished
-+			DrawStackIndicator(gDataManager->GetNumString(dField.remove[p].size() - GetPyramidCount(p)), matManager.getRemove()[p], (p == 1));
++		if (dField.remove[p].size() > static_cast<size_t>(GetPyramidPile(p))) //BILEL&&YUGI: Pyramid cards are not counted as banished
++			DrawStackIndicator(gDataManager->GetNumString(dField.remove[p].size() - GetPyramidPile(p)), matManager.getRemove()[p], (p == 1));
 +	}
 +	DrawPyramidZones(); //BILEL&&YUGI
 +	DrawTrays();
@@ -1098,10 +1674,16 @@ index f81575f..4e69545 100644
 +			stHintMsg->setText(dField.vex_pick_hint.data());
 +		stHintMsg->setVisible(vex_hint);
 +	}
++	if(stHintMsg->isVisible()) { //the instruction box is as high as its text: nothing is cut
++		auto box = ResizeWin(306, 64, 458, 108);
++		box.LowerRightCorner.Y = std::max(box.LowerRightCorner.Y, box.UpperLeftCorner.Y + static_cast<irr::s32>(stHintMsg->getTextHeight()) + Scale(8));
++		if(box != stHintMsg->getRelativePosition())
++			stHintMsg->setRelativePosition(box);
++	}
  	//lp bar  (BILEL&&YUGI: compact info boxes in the two top corners of the 3D area instead of the long bars)
  	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
  	const auto& oppo = dInfo.isTeam1 ? dInfo.opponames : dInfo.selfnames;
-@@ -700,21 +700,6 @@ void Game::DrawMisc() {
+@@ -700,21 +709,6 @@ void Game::DrawMisc() {
  #undef LPRECTCOLOR
  #undef TMCOL
  #undef TMRECTCOLOR
@@ -1123,7 +1705,7 @@ index f81575f..4e69545 100644
  	{
  		//BILEL&&YUGI Stage B: the button of the CURRENT PHASE glows (pulsing gold frame)
  		const float pulse = 0.5f + 0.5f * std::sin(device->getTimer()->getTime() / 220.0f);
-@@ -734,32 +719,6 @@ void Game::DrawMisc() {
+@@ -734,32 +728,6 @@ void Game::DrawMisc() {
  #undef LPCOLOR
  #undef SKCOLOR
  
@@ -1156,10 +1738,37 @@ index f81575f..4e69545 100644
  }
  /*
  Draws the stats of a card based on its relative position
-@@ -897,142 +856,50 @@ void Game::OpenPyramidWindow(int p) {
- 	wPyramid->setVisible(true);
- 	env->setFocus(wPyramid);
+@@ -872,167 +840,57 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
+ 	//int width = dim.Width / 2, height = dim.Height / 2;
+ 	float x0 = (v[0].Pos.X + v[1].Pos.X) / 2.0f;
+ 	float y0 = (opponent) ? v[0].Pos.Y : v[2].Pos.Y;
++	if(!opponent && y0 < 3.f) //BILEL&&YUGI: a thick Main Deck hid the number of the Graveyard: my piles above it show their number at their top edge
++		y0 = v[0].Pos.Y + 0.18f;
+ 	auto coords = device->getSceneManager()->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition({ x0, y0, 0 });
+ 	DrawShadowText(numFont, utext, irr::core::recti(coords.X - dim.Width, coords.Y - dim.Height, coords.X + dim.Width, coords.Y + dim.Height),
+ 				   Resize(0, 1, 0, 1), skin::DUELFIELD_STACK_VAL, 0xff000000);
  }
+ //BILEL&&YUGI: Pyramid zone. The Pyramid cards are the face-down banished cards whose code is hidden (0).
+-int Game::GetPyramidCount(int p) {
+-	int n = 0;
+-	for(auto* pcard : dField.remove[p]) {
+-		if(pcard && pcard->IsPyramidHidden())
+-			++n;
+-	}
+-	return n;
+-}
+-static int PyramidLayers(int n) {
+-	int layers = 0;
+-	while(layers * (layers + 1) / 2 < n)
+-		++layers;
+-	return layers;
+-}
+-void Game::OpenPyramidWindow(int p) {
+-	pyramidView = p;
+-	wPyramid->setText(p == 0 ? L"Pyramid (yours) - cards stay face-down" : L"Pyramid (opponent) - cards stay face-down");
+-	wPyramid->setVisible(true);
+-	env->setFocus(wPyramid);
+-}
 -//BILEL&&YUGI: 3D centre and half size of the py zone of player p (the centre is also the target of the card flight deck -> py zone).
 -//All sizes are relative to the Main Deck tile, so the zone looks the same in the perspective and in the topdown view:
 -//small, in the free column just outside the Graveyard/Main Deck column (clear of the raised deck pile), at the height between them.
@@ -1316,12 +1925,22 @@ index f81575f..4e69545 100644
  		//while a claim is running the number is hidden; it comes back (as 0) when every card has reached its destination
  		if(pyClaiming[p]) {
  			bool flying = false;
-@@ -1053,10 +920,10 @@ void Game::DrawPyramidZones() {
+@@ -1048,63 +906,20 @@ void Game::DrawPyramidZones() {
+ 			check(dField.extra[p]);
+ 			check(dField.mzone[p]);
+ 			check(dField.szone[p]);
+-			if(GetPyramidCount(p) == 0 && !flying)
+-				pyClaiming[p] = false;
++			static irr::u32 quiet[2]{}; //the number comes back when no card has been flying for a moment (a Claim moves the cards one by one; an effect may take only some)
++			const irr::u32 now = device->getTimer()->getTime();
++			if(flying || !quiet[p]) quiet[p] = now;
++			else if(now - quiet[p] > 450) { pyClaiming[p] = false; quiet[p] = 0; }
  		}
  		if(pyClaiming[p])
  			continue;
 -		const auto tc = at(0.5f, 0.80f);
- 		const auto layerstr = epro::format(L"{}", PyramidLayers(GetPyramidCount(p)));
+-		const auto layerstr = epro::format(L"{}", PyramidLayers(GetPyramidCount(p)));
++		const auto layerstr = epro::format(L"{}", GetPyramidLayers(p));
  		const irr::core::ustring utext{ epro::wstringview(layerstr) };
 -		DrawShadowText(numFont, utext, irr::core::recti(tc.X - 30, tc.Y - 12, tc.X + 30, tc.Y + 12),
 +		const int y = number.UpperLeftCorner.Y + number.getHeight() * 81 / 100;
@@ -1329,7 +1948,63 @@ index f81575f..4e69545 100644
  					   Resize(0, 1, 0, 1), 0xffffffff, 0xff000000, true, true);
  	}
  }
-@@ -1371,6 +1238,17 @@ void Game::DrawSpec() {
+-//BILEL&&YUGI: window with the Pyramid layers (called from DrawSpec, after the GUI)
+-void Game::DrawPyramidWindow() {
+-	if(!dInfo.isInDuel || is_building || is_siding) {
+-		for(int p = 0; p < 2; ++p)
+-			btnPyZone[p]->setVisible(false);
+-		wPyramid->setVisible(false);
+-		return;
+-	}
+-	if(!wPyramid->isVisible())
+-		return;
+-	const int p = pyramidView;
+-	const int n = GetPyramidCount(p);
+-	const int layers = PyramidLayers(n);
+-	auto win = wPyramid->getAbsolutePosition();
+-	//opaque background behind the cards (the Close button stays visible below)
+-	driver->draw2DRectangle(irr::video::SColor(255, 24, 20, 50), irr::core::recti(win.UpperLeftCorner.X + 4, win.UpperLeftCorner.Y + 26, win.LowerRightCorner.X - 4, win.LowerRightCorner.Y - 48));
+-	const irr::core::recti area(win.UpperLeftCorner.X + 20, win.UpperLeftCorner.Y + 40, win.LowerRightCorner.X - 20, win.LowerRightCorner.Y - 50);
+-	if(layers == 0) {
+-		DrawShadowText(textFont, irr::core::ustring{ epro::wstringview(L"No card in this Pyramid") }, area, Resize(0, 1, 0, 1), 0xffffffff, 0xff000000, true, true);
+-		return;
+-	}
+-	float cellH = static_cast<float>(area.getHeight()) / layers;
+-	const float maxH = static_cast<float>(area.getWidth()) / layers / 0.72f;
+-	if(maxH < cellH)
+-		cellH = maxH;
+-	if(cellH > 140.0f)
+-		cellH = 140.0f;
+-	const float cellW = cellH * 0.72f;
+-	const float top = area.UpperLeftCorner.Y + (area.getHeight() - cellH * layers) / 2.0f;
+-	const float cx = (area.UpperLeftCorner.X + area.LowerRightCorner.X) / 2.0f;
+-	auto* cover = imageManager.tCover[p == 0 ? 0 : 1];
+-	const irr::core::recti src(irr::core::vector2di(0, 0), irr::core::dimension2di(cover->getOriginalSize()));
+-	int index = 0;
+-	for(int layer = 1; layer <= layers; ++layer) {
+-		const float left = cx - (cellW * layer) / 2.0f;
+-		for(int k = 0; k < layer; ++k, ++index) {
+-			const irr::core::recti dest(static_cast<irr::s32>(left + k * cellW + 2), static_cast<irr::s32>(top + (layer - 1) * cellH + 2),
+-										static_cast<irr::s32>(left + (k + 1) * cellW - 2), static_cast<irr::s32>(top + layer * cellH - 2));
+-			if(index < n)
+-				driver->draw2DImage(cover, dest, src, nullptr, nullptr, true);
+-			else
+-				driver->draw2DRectangleOutline(dest, irr::video::SColor(255, 150, 150, 150));
+-		}
+-	}
+-}
+ void Game::DrawGUI() {
+ 	if(imageLoading.size()) {
+ 		for(auto mit = imageLoading.begin(); mit != imageLoading.end();) {
+@@ -1215,6 +1030,7 @@ void Game::DrawGUI() {
+ }
+ void Game::DrawSpec() {
+ 	DrawPyramidWindow(); //BILEL&&YUGI
++	DrawBanner();
+ 	const auto drawrect2 = ResizeWin(574, 150, 574 + CARD_IMG_WIDTH, 150 + CARD_IMG_HEIGHT);
+ 	if(showcard) {
+ 		switch(showcard) {
+@@ -1371,6 +1187,17 @@ void Game::DrawSpec() {
  		showChat = false;
  		hideChatTimer--;
  	}
@@ -1347,7 +2022,7 @@ index f81575f..4e69545 100644
  	for(int i = 0; i < 8; ++i) {
  		static constexpr uint32_t chatColor[] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xff8080ff, 0xffff4040, 0xffff4040,
  										   0xffff4040, 0xff40ff40, 0xff4040ff, 0xff40ffff, 0xffff40ff, 0xffffff40, 0xffffffff, 0xff808080, 0xff404040};
-@@ -1380,6 +1258,39 @@ void Game::DrawSpec() {
+@@ -1380,6 +1207,39 @@ void Game::DrawSpec() {
  				continue;
  			if(!showChat && i > 2)
  				continue;
@@ -1387,7 +2062,7 @@ index f81575f..4e69545 100644
  			int w = textFont->getDimensionustring(chatMsg[i]).Width;
  			irr::core::recti chatrect = wChat->getRelativePosition();
  			auto rectloc = chatrect;
-@@ -1394,7 +1305,7 @@ void Game::DrawSpec() {
+@@ -1394,7 +1254,7 @@ void Game::DrawSpec() {
  		}
  	}
  }
@@ -1396,7 +2071,7 @@ index f81575f..4e69545 100644
  	static irr::video::ITexture* prevbg = nullptr;
  	static irr::core::recti dest_size = { 0,0,0,0 };
  	static irr::core::recti bg_size = { 0,0,0,0 };
-@@ -1428,6 +1339,10 @@ void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
+@@ -1428,6 +1288,10 @@ void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
  			}
  		}
  	}
@@ -1408,7 +2083,7 @@ index f81575f..4e69545 100644
  		imageManager.draw2DImageFilterScaled(texture, dest_size, bg_size);
  	else
 diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
-index 4d1fe74..6a7212f 100644
+index 4d1fe74..120feed 100644
 --- a/gframe/duelclient.cpp
 +++ b/gframe/duelclient.cpp
 @@ -1217,6 +1217,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
@@ -1419,7 +2094,99 @@ index 4d1fe74..6a7212f 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		break;
  	}
-@@ -1932,11 +1933,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1399,6 +1400,18 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		if(mainGame->dInfo.isReplay && (type == HINT_EVENT || type == HINT_MESSAGE || type == HINT_SELECTMSG || type == HINT_EFFECT))
+ 			return true;
+ 		switch (type) {
++		case HINT_PYRAMID: { //BILEL&&YUGI: bilelyugi_fx.cpp
++			auto lock = LockIf();
++			mainGame->PyramidHint(data);
++			break;
++		}
++		case HINT_BANNER: { //BILEL&&YUGI
++			if(mainGame->dInfo.isCatchingUp)
++				break;
++			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
++			mainGame->ShowBanner(std::wstring{ gDataManager->GetDesc(data, mainGame->dInfo.compat_mode) }, lock);
++			break;
++		}
+ 		case HINT_EVENT: {
+ 			event_string = gDataManager->GetDesc(data, mainGame->dInfo.compat_mode).data();
+ 			break;
+@@ -1419,8 +1432,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			mainGame->AddLog(text);
+ 			mainGame->stACMessage->setText(text.data());
+-			mainGame->PopupElement(mainGame->wACMessage, 20);
+-			mainGame->WaitFrameSignal(40, lock);
++			mainGame->PopupElement(mainGame->wACMessage, mainGame->MessageFrames(20));
++			mainGame->WaitMessage(40, lock);
+ 			break;
+ 		}
+ 		case HINT_EFFECT: {
+@@ -1428,7 +1441,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->showcardcode = data;
+ 			mainGame->showcarddif = 0;
+ 			mainGame->showcard = 1;
+-			mainGame->WaitFrameSignal(30, lock);
++			mainGame->WaitMessage(30, lock);
+ 			break;
+ 		}
+ 		case HINT_RACE: {
+@@ -1436,8 +1449,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			mainGame->AddLog(text);
+ 			mainGame->stACMessage->setText(text.data());
+-			mainGame->PopupElement(mainGame->wACMessage, 20);
+-			mainGame->WaitFrameSignal(40, lock);
++			mainGame->PopupElement(mainGame->wACMessage, mainGame->MessageFrames(20));
++			mainGame->WaitMessage(40, lock);
+ 			break;
+ 		}
+ 		case HINT_ATTRIB: {
+@@ -1445,8 +1458,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			mainGame->AddLog(text);
+ 			mainGame->stACMessage->setText(text.data());
+-			mainGame->PopupElement(mainGame->wACMessage, 20);
+-			mainGame->WaitFrameSignal(40, lock);
++			mainGame->PopupElement(mainGame->wACMessage, mainGame->MessageFrames(20));
++			mainGame->WaitMessage(40, lock);
+ 			break;
+ 		}
+ 		case HINT_CODE: {
+@@ -1454,8 +1467,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			mainGame->AddLog(text);
+ 			mainGame->stACMessage->setText(text.data());
+-			mainGame->PopupElement(mainGame->wACMessage, 20);
+-			mainGame->WaitFrameSignal(40, lock);
++			mainGame->PopupElement(mainGame->wACMessage, mainGame->MessageFrames(20));
++			mainGame->WaitMessage(40, lock);
+ 			break;
+ 		}
+ 		case HINT_NUMBER: {
+@@ -1463,8 +1476,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			mainGame->AddLog(text);
+ 			mainGame->stACMessage->setText(text.data());
+-			mainGame->PopupElement(mainGame->wACMessage, 20);
+-			mainGame->WaitFrameSignal(40, lock);
++			mainGame->PopupElement(mainGame->wACMessage, mainGame->MessageFrames(20));
++			mainGame->WaitMessage(40, lock);
+ 			break;
+ 		}
+ 		case HINT_CARD: {
+@@ -1473,7 +1486,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->showcarddif = 0;
+ 			mainGame->showcard = 1;
+ 			Play(SoundManager::SFX::ACTIVATE);
+-			mainGame->WaitFrameSignal(30, lock);
++			mainGame->WaitMessage(30, lock);
+ 			break;
+ 		}
+ 		case HINT_ZONE: {
+@@ -1932,11 +1945,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		info.controler = mainGame->LocalPlayer(info.controler);
  		uint64_t desc = CompatRead<uint32_t, uint64_t>(pbuf);
  		std::wstring text;
@@ -1442,7 +2209,7 @@ index 4d1fe74..6a7212f 100644
  							   epro::sprintf(gDataManager->GetSysString(221), gDataManager->GetName(code), gDataManager->FormatLocation(info.location, info.sequence)),
  							   gDataManager->GetSysString(223));
  		} else {
-@@ -1951,6 +1961,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1951,6 +1973,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.highlighting_card = pcard;
  		}
  		mainGame->stQMessage->setText(text.data());
@@ -1450,7 +2217,7 @@ index 4d1fe74..6a7212f 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1960,6 +1971,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1960,6 +1983,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		mainGame->dField.highlighting_card = 0;
  		mainGame->stQMessage->setText(gDataManager->GetDesc(desc, mainGame->dInfo.compat_mode).data());
@@ -1458,7 +2225,7 @@ index 4d1fe74..6a7212f 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -2036,8 +2048,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2036,8 +2060,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -1468,7 +2235,7 @@ index 4d1fe74..6a7212f 100644
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		select_hint = 0;
  		if (panelmode) {
-@@ -2117,8 +2128,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2117,8 +2140,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -1478,7 +2245,7 @@ index 4d1fe74..6a7212f 100644
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		select_hint = 0;
  		if (panelmode) {
-@@ -2238,12 +2248,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2238,12 +2260,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.ShowChainCard();
  		} else {
  			if(!forced) {
@@ -1499,7 +2266,35 @@ index 4d1fe74..6a7212f 100644
  				mainGame->PopupElement(mainGame->wQuery);
  			}
  		}
-@@ -2841,7 +2856,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2626,6 +2653,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 				pcard = mainGame->dField.GetCard(controller, location, sequence);
+ 			if (code != 0)
+ 				pcard->SetCode(code);
++			if(code != 0 && pcard->IsPyramidHidden()) { //BILEL&&YUGI: this player may see and remember the face: it is shown in the triangle
++				pcard->py_known = code;
++				if(!mainGame->dInfo.isReplay) {
++					mainGame->py_seen.insert(pcard);
++					continue;
++				}
++			}
+ 			mainGame->AddLog(epro::format(L"*[{}]", gDataManager->GetName(code)), code);
+ 			if (location & (LOCATION_EXTRA | LOCATION_DECK) || location == 0) {
+ 				if(count == 1 && location != 0) {
+@@ -2650,6 +2684,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 					field_confirm.push_back(pcard);
+ 			}
+ 		}
++		if(!mainGame->py_seen.empty()) {
++			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
++			mainGame->OpenPyramidWindow((*mainGame->py_seen.begin())->PyOwner());
++			mainGame->py_wait = true;
++			mainGame->actionSignal.Wait(lock);
++			mainGame->py_seen.clear();
++		}
+ 		if (field_confirm.size() > 0) {
+ 			std::map<ClientCard*, bool> public_status;
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+@@ -2841,7 +2882,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		auto checkextra = [&buff, compat = mainGame->dInfo.compat_mode] (int idx, ClientCard* pcard) -> bool {
  			if(compat)
@@ -1508,16 +2303,83 @@ index 4d1fe74..6a7212f 100644
  			return buff.bitGet(idx);
  		};
  		auto lock = LockIf();
-@@ -3135,6 +3150,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3134,7 +3175,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 				ClientCard* pcard = mainGame->dField.GetCard(previous.controler, previous.location, previous.sequence);
  				pcard->py_from = pcard->IsPyramidHidden(); //BILEL&&YUGI: leaving the py zone
  				if(pcard->py_from && previous.controler <= 1)
- 					mainGame->pyClaiming[previous.controler] = true;
+-					mainGame->pyClaiming[previous.controler] = true;
++					mainGame->pyClaiming[pcard->PyOwner()] = true;
 +				pcard->py = (reason & 0x80000000u) != 0; //REASON_PYRAMID
++				if(pcard->py) {
++					pcard->py_owner = mainGame->py_dest >= 0 ? mainGame->py_dest : current.controler;
++					mainGame->py_dest = -1;
++					pcard->py_layer = pcard->py_slot = 0;
++					pcard->py_known = 0;
++				}
++				const bool vexed = previous.location == LOCATION_DECK && ((current.location == LOCATION_MZONE && current.sequence >= 7) || (current.location == LOCATION_SZONE && current.sequence >= 8)); //a card is Vex-set
  				if (pcard->code != code && (code != 0 || current.location == LOCATION_EXTRA))
  					pcard->SetCode(code);
  				pcard->cHint = 0;
+@@ -3175,7 +3224,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 						}
+ 						//BILEL&&YUGI: Pyramid cards fly more slowly, one after the other
+ 						const bool py_move = pcard->py_from || pcard->IsPyramidHidden();
+-						const float py_frames = py_move ? (gGameConfig->quick_animation ? 12.0f : 24.0f) : 10.0f;
++						const float py_frames = py_move ? (gGameConfig->quick_animation ? 12.0f : 24.0f) : vexed ? (gGameConfig->fast_messages ? 14.0f : 26.0f) : 10.0f;
+ 						if (current.location == LOCATION_HAND) {
+ 							for (const auto& hcard : mainGame->dField.hand[current.controler])
+ 								mainGame->dField.MoveCard(hcard, py_frames);
+@@ -3185,7 +3234,14 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 							for(const auto& hcard : mainGame->dField.hand[previous.controler])
+ 								mainGame->dField.MoveCard(hcard, 10);
+ 						}
+-						mainGame->WaitFrameSignal(py_move ? static_cast<int>(py_frames) + 4 : 5, lock);
++						if(vexed) { //the card flies slowly, lands with a sound and its zone shines
++							mainGame->signalFrame = static_cast<int>(py_frames) * 1000 / 60;
++							mainGame->frameSignal.Wait(lock);
++							mainGame->VexArrival(current.controler, current.location, current.sequence);
++							Play(SoundManager::SFX::VEX_LAND);
++							mainGame->WaitMessage(10, lock);
++						} else
++							mainGame->WaitFrameSignal(py_move ? static_cast<int>(py_frames) + 4 : 5, lock);
+ 					}
+ 				}
+ 			} else if (!(previous.location & LOCATION_OVERLAY)) {
+@@ -3534,6 +3590,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 		for(uint32_t i = 0; i < count; ++i) {
+ 			CoreUtils::loc_info info = CoreUtils::ReadLocInfo(pbuf, mainGame->dInfo.compat_mode);
+ 			ClientCard* pcard = mainGame->dField.GetCard(mainGame->LocalPlayer(info.controler), info.location, info.sequence);
++			if(!pcard)
++				continue;
+ 			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
+ 			pcard->is_highlighting = true;
+ 			if(mainGame->dInfo.curMsg == MSG_BECOME_TARGET)
+@@ -4242,6 +4300,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			push_range(LOCATION_EXTRA);
+ 			mainGame->dField.extra_p_count[p] = CompatRead<uint8_t, uint32_t>(pbuf);
+ 		}
++		//BILEL&&YUGI: the cards of the Vex zones are at the end of the message (engine v12)
++		if(!mainGame->dInfo.compat_mode && msg + len - pbuf >= 44) {
++			const uint8_t* vex = msg + len - 44;
++			if(BufferIO::Read<uint32_t>(vex) == 0x32584556u) {
++				for(int i = 0; i < 2; ++i) {
++					const int p = mainGame->LocalPlayer(i);
++					for(int zone = 0; zone < 10; ++zone) {
++						const auto used = BufferIO::Read<uint8_t>(vex), position = BufferIO::Read<uint8_t>(vex);
++						if(!used)
++							continue;
++						ClientCard* ccard = new ClientCard{};
++						mainGame->dField.AddCard(ccard, p, zone < 5 ? LOCATION_MZONE : LOCATION_SZONE, zone < 5 ? 7 + zone : 8 + zone - 5);
++						ccard->position = position;
++					}
++				}
++			}
++		}
+ 		mainGame->dInfo.startlp = std::max(mainGame->dInfo.lp[0], mainGame->dInfo.lp[1]);
+ 		mainGame->dField.RefreshAllCards();
+ 		const auto solving_chains = CompatRead<uint8_t, uint32_t>(pbuf);
 diff --git a/gframe/event_handler.cpp b/gframe/event_handler.cpp
-index 0dd71b1..e864aae 100644
+index 0dd71b1..673cce9 100644
 --- a/gframe/event_handler.cpp
 +++ b/gframe/event_handler.cpp
 @@ -1,3 +1,4 @@
@@ -1525,7 +2387,124 @@ index 0dd71b1..e864aae 100644
  #include <algorithm>
  #include <cassert>
  #include "utils.h"
-@@ -1565,6 +1566,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -74,6 +75,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 			}
+ 			if(event.GUIEvent.Caller == mainGame->btnPyClose) {
+ 				mainGame->wPyramid->setVisible(false);
++				if(std::exchange(mainGame->py_wait, false))
++					mainGame->actionSignal.Set();
+ 				return true;
+ 			}
+ 			switch(id) {
+@@ -610,7 +613,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 						if(!remove[command_controler][i]->IsPyramidHidden()) //BILEL&&YUGI
+ 							selectable_cards.push_back(remove[command_controler][i]);
+ 					}
+-					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[command_controler].size() - mainGame->GetPyramidCount(command_controler)).data());
++					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[command_controler].size() - mainGame->GetPyramidPile(command_controler)).data());
+ 					break;
+ 				}
+ 				case LOCATION_EXTRA: {
+@@ -928,12 +931,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 					// draw selectable_cards[i + pos] in btnCardSelect[i]
+ 					curstring->enableOverrideColor(false);
+ 					// image
+-					if(curcard->code)
+-						mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->code;
++					if(curcard->ShownCode())
++						mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->ShownCode();
+ 					else if(conti_selecting)
+ 						mainGame->imageLoading[mainGame->btnCardSelect[i]] = curcard->chain_code;
+-					else
+-						mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[0]);
++					else {
++						mainGame->imageLoading.erase(mainGame->btnCardSelect[i]);
++						mainGame->btnCardSelect[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
++					}
+ 					mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale(30 + i * 125, 55, 30 + 120 + i * 125, 225));
+ 					// text
+ 					std::wstring text = L"";
+@@ -946,6 +951,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 						else if(curcard->location == LOCATION_OVERLAY) {
+ 							text = epro::format(L"{}[{}]({})", gDataManager->FormatLocation(curcard->overlayTarget->location, curcard->overlayTarget->sequence),
+ 								curcard->overlayTarget->sequence + 1, curcard->sequence + 1);
++						} else if(curcard->IsPyramidHidden() && curcard->py_layer) {
++							text = epro::format(L"Layer {} - card {}", curcard->py_layer, curcard->py_slot);
+ 						} else if(curcard->location != 0) {
+ 							text = epro::format(L"{}[{}]", gDataManager->FormatLocation(curcard->location, curcard->sequence),
+ 								curcard->sequence + 1);
+@@ -991,10 +998,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 					auto& curstring = mainGame->stDisplayPos[i];
+ 					// draw display_cards[i + pos] in btnCardDisplay[i]
+ 					curstring->enableOverrideColor(false);
+-					if(curcard->code)
+-						mainGame->imageLoading[mainGame->btnCardDisplay[i]] = curcard->code;
+-					else
+-						mainGame->btnCardDisplay[i]->setImage(mainGame->imageManager.tCover[0]);
++					if(curcard->ShownCode())
++						mainGame->imageLoading[mainGame->btnCardDisplay[i]] = curcard->ShownCode();
++					else {
++						mainGame->imageLoading.erase(mainGame->btnCardDisplay[i]);
++						mainGame->btnCardDisplay[i]->setImage(mainGame->imageManager.tCover[curcard->controler]);
++					}
+ 					mainGame->btnCardDisplay[i]->setRelativePosition(mainGame->Scale(30 + i * 125, 55, 30 + 120 + i * 125, 225));
+ 					std::wstring text;
+ 					if(curcard->location == LOCATION_OVERLAY) {
+@@ -1061,8 +1070,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 				if(mcard) {
+ 					SetShowMark(mcard, true);
+ 					ShowCardInfoInList(mcard, mainGame->btnCardSelect[id - BUTTON_CARD_0], mainGame->wCardSelect);
+-					if(mcard->code) {
+-						mainGame->ShowCardInfo(mcard->code);
++					if(mcard->ShownCode()) {
++						mainGame->ShowCardInfo(mcard->ShownCode());
+ 					} else {
+ 						if(mcard->cover)
+ 							mainGame->ShowCardInfo(mcard->cover, false, imgType::COVER);
+@@ -1077,8 +1086,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 				if(mcard) {
+ 					SetShowMark(mcard, true);
+ 					ShowCardInfoInList(mcard, mainGame->btnCardDisplay[id - BUTTON_DISPLAY_0], mainGame->wCardDisplay);
+-					if(mcard->code) {
+-						mainGame->ShowCardInfo(mcard->code);
++					if(mcard->ShownCode()) {
++						mainGame->ShowCardInfo(mcard->ShownCode());
+ 					} else {
+ 						if(mcard->cover)
+ 							mainGame->ShowCardInfo(mcard->cover, false, imgType::COVER);
+@@ -1217,13 +1226,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 					break;
+ 				}
+ 				case LOCATION_REMOVED: {
+-					if(remove[hovered_controler].size() == static_cast<size_t>(mainGame->GetPyramidCount(hovered_controler))) //BILEL&&YUGI
++					if(remove[hovered_controler].size() == static_cast<size_t>(mainGame->GetPyramidPile(hovered_controler))) //BILEL&&YUGI
+ 						break;
+ 					for(int32_t i = (int32_t)remove[hovered_controler].size() - 1; i >= 0 ; --i) {
+ 						if(!remove[hovered_controler][i]->IsPyramidHidden())
+ 							selectable_cards.push_back(remove[hovered_controler][i]);
+ 					}
+-					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[hovered_controler].size() - mainGame->GetPyramidCount(hovered_controler)).data());
++					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[hovered_controler].size() - mainGame->GetPyramidPile(hovered_controler)).data());
+ 					break;
+ 				}
+ 				case LOCATION_EXTRA: {
+@@ -1261,13 +1270,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 					break;
+ 				}
+ 				case LOCATION_REMOVED: {
+-					if (remove[hovered_controler].size() == static_cast<size_t>(mainGame->GetPyramidCount(hovered_controler))) //BILEL&&YUGI
++					if (remove[hovered_controler].size() == static_cast<size_t>(mainGame->GetPyramidPile(hovered_controler))) //BILEL&&YUGI
+ 						break;
+ 					for (int32_t i = (int32_t)remove[hovered_controler].size() - 1; i >= 0; --i) {
+ 						if(!remove[hovered_controler][i]->IsPyramidHidden())
+ 							selectable_cards.push_back(remove[hovered_controler][i]);
+ 					}
+-					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[hovered_controler].size() - mainGame->GetPyramidCount(hovered_controler)).data());
++					mainGame->wCardSelect->setText(epro::format(L"{}({})", gDataManager->GetSysString(1005), remove[hovered_controler].size() - mainGame->GetPyramidPile(hovered_controler)).data());
+ 					break;
+ 				}
+ 				case LOCATION_EXTRA: {
+@@ -1565,6 +1574,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  			break;
  		}
  		case irr::EMIE_MOUSE_MOVED: {
@@ -1538,17 +2517,59 @@ index 0dd71b1..e864aae 100644
  			if(!mainGame->dInfo.isInDuel)
  				break;
  			bool should_show_tip = false;
-@@ -1683,7 +1690,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1618,8 +1633,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 			else if(mcard == hovered_card && mplayer == hovered_player) {
+ 				if(mainGame->stTip->isVisible()) {
+ 					should_show_tip = true;
+-					irr::core::recti tpos = mainGame->stTip->getRelativePosition();
+-					mainGame->stTip->setRelativePosition(irr::core::vector2di(mousepos.X - tpos.getWidth() - mainGame->Scale(10), mcard ? mousepos.Y - tpos.getHeight() - mainGame->Scale(10) : y + mainGame->Scale(10)));
++					if(mcard) //a player's note stays under his box; a card's note follows the mouse
++						mainGame->PlaceTip(mainGame->stTip->getText(), nullptr, { mousepos.X, mousepos.Y });
+ 				}
+ 			}
+ 			if(mcard != hovered_card) {
+@@ -1681,12 +1696,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 									str.append(epro::format(L"\n{}{}", gDataManager->GetSysString(215), mcard->chValue));
+ 							}
  							for(auto iter = mcard->desc_hints.begin(); iter != mcard->desc_hints.end(); ++iter) {
- 								str.append(epro::format(L"\n*{}", gDataManager->GetDesc(iter->first, mainGame->dInfo.compat_mode)));
+-								str.append(epro::format(L"\n*{}", gDataManager->GetDesc(iter->first, mainGame->dInfo.compat_mode)));
++								str.append(epro::format(L"\n\u2022 {}", mainGame->HintText(iter->first)));
  							}
 -							should_show_tip = true;
+-							auto dtip = mainGame->textFont->getDimensionustring(str) + mainGame->Scale(irr::core::dimension2d<uint32_t>(10, 10));
+-							mainGame->stTip->setRelativePosition(irr::core::recti(mousepos.X - mainGame->Scale(10) - dtip.Width, mousepos.Y - mainGame->Scale(10) - dtip.Height, mousepos.X - mainGame->Scale(10), mousepos.Y - mainGame->Scale(10)));
+-							mainGame->stTip->setText(str.data());
 +							//BILEL&&YUGI: no box over my own hand: the card grows and the left panel already says it; the box hid the command menu
 +							should_show_tip = !(mcard->location == LOCATION_HAND && mcard->controler == 0);
- 							auto dtip = mainGame->textFont->getDimensionustring(str) + mainGame->Scale(irr::core::dimension2d<uint32_t>(10, 10));
- 							mainGame->stTip->setRelativePosition(irr::core::recti(mousepos.X - mainGame->Scale(10) - dtip.Width, mousepos.Y - mainGame->Scale(10) - dtip.Height, mousepos.X - mainGame->Scale(10), mousepos.Y - mainGame->Scale(10)));
- 							mainGame->stTip->setText(str.data());
-@@ -1729,7 +1737,28 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
++							mainGame->PlaceTip(str, nullptr, { mousepos.X, mousepos.Y });
+ 						}
+ 					} else {
+ 						should_show_tip = false;
+@@ -1708,28 +1722,39 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 					else
+ 						player_name = oppo[mainGame->dInfo.current_player[mplayer]];
+ 					for(const auto& hint : player_desc_hints[mplayer]) {
+-						player_name.append(epro::format(L"\n*{}", gDataManager->GetDesc(hint.first, mainGame->dInfo.compat_mode)));
++						player_name.append(epro::format(L"\n\u2022 {}", mainGame->HintText(hint.first)));
+ 					}
+ 					should_show_tip = true;
+-					auto dtip = mainGame->textFont->getDimensionustring(player_name) + mainGame->Scale(irr::core::dimension2d<uint32_t>(10, 10));
+-					{
+-						//BILEL&&YUGI Stage B: the note about the effects that affect a player is shown just under that player's info box (left-aligned for me,
+-						//right-aligned for the opponent) and always inside the window; it used to open to the left of the mouse and was cut
+-						const auto box = mainGame->PlayerBoxRect(mplayer);
+-						const irr::s32 winw = static_cast<irr::s32>(mainGame->window_size.Width);
+-						irr::s32 x1 = (mplayer == 0) ? box.UpperLeftCorner.X : box.LowerRightCorner.X - static_cast<irr::s32>(dtip.Width);
+-						x1 = std::max<irr::s32>(0, std::min<irr::s32>(x1, winw - static_cast<irr::s32>(dtip.Width)));
+-						const irr::s32 y1 = box.LowerRightCorner.Y + mainGame->Scale(4);
+-						mainGame->stTip->setRelativePosition(irr::core::recti(x1, y1, x1 + static_cast<irr::s32>(dtip.Width), y1 + static_cast<irr::s32>(dtip.Height)));
+-					}
+-					mainGame->stTip->setText(player_name.data());
++					const auto box = mainGame->PlayerBoxRect(mplayer);
++					mainGame->PlaceTip(player_name, &box, {});
+ 				}
+ 				hovered_player = mplayer;
+ 			}
  			mainGame->stTip->setVisible(should_show_tip);
  			break;
  		}
@@ -1577,6 +2598,17 @@ index 0dd71b1..e864aae 100644
  			break;
  		}
  		case irr::EMIE_LMOUSE_PRESSED_DOWN: {
+@@ -2011,6 +2036,10 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+ 				gGameConfig->quick_animation = mainGame->tabSettings.chkQuickAnimation->isChecked();
+ 				return true;
+ 			}
++			case CHECKBOX_FAST_MESSAGES: { //BILEL&&YUGI
++				gGameConfig->fast_messages = mainGame->tabSettings.chkFastMessages->isChecked();
++				return true;
++			}
+ 			case CHECKBOX_ALTERNATIVE_PHASE_LAYOUT: {
+ 				gGameConfig->alternative_phase_layout = mainGame->tabSettings.chkAlternativePhaseLayout->isChecked();
+ 				mainGame->SetPhaseButtons(true);
 @@ -2339,6 +2368,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  				break;
  			}
@@ -1595,8 +2627,14 @@ index 0dd71b1..e864aae 100644
  		const auto coords = MouseToField(mouse);
  		const auto& boardx = coords.X;
  		const auto& boardy = coords.Y;
-@@ -2847,7 +2880,7 @@ void ClientField::ShowCardInfoInList(ClientCard* pcard, irr::gui::IGUIElement* e
- 		str.append(gDataManager->GetName(pcard->code).data());
+@@ -2843,11 +2876,11 @@ void ClientField::SetShowMark(ClientCard* pcard, bool enable) {
+ }
+ void ClientField::ShowCardInfoInList(ClientCard* pcard, irr::gui::IGUIElement* element, irr::gui::IGUIElement* parent) {
+ 	std::wstring str(L"");
+-	if(pcard->code) {
+-		str.append(gDataManager->GetName(pcard->code).data());
++	if(pcard->ShownCode()) {
++		str.append(gDataManager->GetName(pcard->ShownCode()).data());
  	}
  	if((pcard->status & STATUS_PROC_COMPLETE)
 -		&& (pcard->type & (TYPE_RITUAL | TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK | TYPE_SPSUMMON)))
@@ -1605,7 +2643,7 @@ index 0dd71b1..e864aae 100644
  	for(size_t i = 0; i < chains.size(); ++i) {
  		auto chit = chains[i];
 diff --git a/gframe/game.cpp b/gframe/game.cpp
-index 7285be4..4b7575b 100644
+index 7285be4..a32562e 100644
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
 @@ -94,6 +94,8 @@ Game::~Game() {
@@ -1617,7 +2655,7 @@ index 7285be4..4b7575b 100644
  	if(filesystem)
  		filesystem->drop();
  	if(skinSystem)
-@@ -160,11 +162,21 @@ void Game::Initialize() {
+@@ -160,11 +162,25 @@ void Game::Initialize() {
  	auto fallbackFonts = gGameConfig->fallbackFonts;
  	for(auto& font : fallbackFonts)
  		font.size = Scale(font.size);
@@ -1635,11 +2673,15 @@ index 7285be4..4b7575b 100644
 +		vexTitleFont = irr::gui::CGUITTFont::createTTFont(env, titlefont, fallbackFonts);
 +		if(!vexTitleFont)
 +			throw std::runtime_error("Failed to load title font");
++		titlefont.size = Scale(28);
++		bannerFont = irr::gui::CGUITTFont::createTTFont(env, titlefont, fallbackFonts);
++		if(!bannerFont)
++			throw std::runtime_error("Failed to load title font");
 +	}
  	GameConfig::TextFont numfont{ gGameConfig->numfont, (uint8_t)Scale(16) };
  	numFont = irr::gui::CGUITTFont::createTTFont(env, numfont, fallbackFonts);
  	numfont.size = Scale(12);
-@@ -396,34 +408,58 @@ void Game::Initialize() {
+@@ -396,34 +412,58 @@ void Game::Initialize() {
  		stACMessage->setOverrideColor(tmp_color);
  	stACMessage->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
  	//yes/no (310)
@@ -1709,7 +2751,16 @@ index 7285be4..4b7575b 100644
  	scrOption->setLargeStep(1);
  	scrOption->setSmallStep(1);
  	scrOption->setMin(0);
-@@ -520,6 +556,9 @@ void Game::Initialize() {
+@@ -459,7 +499,7 @@ void Game::Initialize() {
+ 	wPyramid = env->addWindow(Scale(340, 60, 1000, 580), false, L"Pyramid");
+ 	wPyramid->getCloseButton()->setVisible(false);
+ 	wPyramid->setVisible(false);
+-	btnPyClose = env->addButton(Scale(280, 480, 380, 510), wPyramid, -1, L"Close");
++	btnPyClose = env->addButton(Scale(280, 482, 380, 510), wPyramid, -1, L"Close");
+ 	wCardSelect = env->addWindow(Scale(320, 100, 1000, 400), false, L"");
+ 	wCardSelect->getCloseButton()->setVisible(false);
+ 	wCardSelect->setVisible(false);
+@@ -520,6 +560,9 @@ void Game::Initialize() {
  	defaultStrings.emplace_back(wANRace, 563);
  	wANRace->getCloseButton()->setVisible(false);
  	wANRace->setVisible(false);
@@ -1719,7 +2770,7 @@ index 7285be4..4b7575b 100644
  	{
  		auto tmpPanel = irr::gui::Panel::addPanel(env, wANRace, -1, wANRace->getClientRect(), true, false);
  		auto crPanel = tmpPanel->getSubpanel();
-@@ -531,7 +570,7 @@ void Game::Initialize() {
+@@ -531,7 +574,7 @@ void Game::Initialize() {
  		}
  	}
  	//selection hint
@@ -1728,7 +2779,7 @@ index 7285be4..4b7575b 100644
  	stHintMsg->setBackgroundColor(skin::DUELFIELD_TOOLTIP_TEXT_BACKGROUND_COLOR_VAL);
  	tmp_color = skin::DUELFIELD_TOOLTIP_TEXT_COLOR_VAL;
  	if(tmp_color != 0)
-@@ -870,15 +909,15 @@ void Game::Initialize() {
+@@ -870,15 +913,15 @@ void Game::Initialize() {
  	ebChatInput = env->addEditBox(L"", Scale(3, 2, 710, 22), true, wChat, EDITBOX_CHAT);
  	ebChatInput->setAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_LOWERRIGHT, irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_LOWERRIGHT);
  	//swap
@@ -1748,7 +2799,17 @@ index 7285be4..4b7575b 100644
  	defaultStrings.emplace_back(btnChainWhenAvail, 1294);
  	btnChainIgnore->setIsPushButton(true);
  	btnChainAlways->setIsPushButton(true);
-@@ -891,27 +930,27 @@ void Game::Initialize() {
+@@ -888,30 +931,37 @@ void Game::Initialize() {
+ 	btnChainWhenAvail->setVisible(false);
+ 	//shuffle
+ 	btnShuffle = AlignElementWithParent(env->addButton(Scale(0, 0, 50, 20), wPhase, BUTTON_CMD_SHUFFLE, gDataManager->GetSysString(1307).data()));
++	{ //BILEL&&YUGI: phase buttons
++		const struct { irr::gui::IGUIButton* button; const wchar_t* full; uint32_t color; } faces[] = { { btnDP, L"Draw Phase", 0xff3b4356 }, { btnPP, L"Pyramid", 0xff1f7268 }, { btnSP, L"Standby Phase", 0xff3b4356 }, { btnM1, L"Main Phase 1", 0xff2563a8 },
++			{ btnBP, L"Battle Phase", 0xffab2f33 }, { btnM2, L"Main Phase 2", 0xff2563a8 }, { btnEP, L"End Phase", 0xff4a5568 }, { btnShuffle, L"Shuffle", 0xff3b4356 } };
++		for(const auto& f : faces)
++			new vexui::PhaseFace(env, f.button, guiFont, f.full, f.color);
++		new vexui::WindowPanel(env, wPyramid, vexui::Fonts{ guiFont, vexTitleFont }, Scale(52), true);
++	}
  	defaultStrings.emplace_back(btnShuffle, 1307);
  	btnShuffle->setVisible(false);
  	//cancel or finish
@@ -1787,7 +2848,25 @@ index 7285be4..4b7575b 100644
  	defaultStrings.emplace_back(btnRestartSingle, 1366);
  	btnRestartSingle->setVisible(false);
  	//tip
-@@ -1972,49 +2011,6 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
+@@ -1559,6 +1609,8 @@ void Game::PopulateTabSettingsWindow() {
+ 		tabSettings.chkQuickAnimation = env->addCheckBox(gGameConfig->quick_animation, GetNextRect(), tabPanel, CHECKBOX_QUICK_ANIMATION, gDataManager->GetSysString(1299).data());
+ 		menuHandler.MakeElementSynchronized(tabSettings.chkQuickAnimation);
+ 		defaultStrings.emplace_back(tabSettings.chkQuickAnimation, 1299);
++		tabSettings.chkFastMessages = env->addCheckBox(gGameConfig->fast_messages, GetNextRect(), tabPanel, CHECKBOX_FAST_MESSAGES, L"Fast messages"); //BILEL&&YUGI
++		menuHandler.MakeElementSynchronized(tabSettings.chkFastMessages);
+ 		tabSettings.chkTopdown = env->addCheckBox(gGameConfig->topdown_view, GetNextRect(), tabPanel, CHECKBOX_TOPDOWN, gDataManager->GetSysString(2093).data());
+ 		menuHandler.MakeElementSynchronized(tabSettings.chkTopdown);
+ 		defaultStrings.emplace_back(tabSettings.chkTopdown, 2093);
+@@ -1744,6 +1796,8 @@ void Game::PopulateSettingsWindow() {
+ 		gSettings.chkQuickAnimation = env->addCheckBox(gGameConfig->quick_animation, GetNextRect(), sPanel, CHECKBOX_QUICK_ANIMATION, gDataManager->GetSysString(1299).data());
+ 		menuHandler.MakeElementSynchronized(gSettings.chkQuickAnimation);
+ 		defaultStrings.emplace_back(gSettings.chkQuickAnimation, 1299);
++		gSettings.chkFastMessages = env->addCheckBox(gGameConfig->fast_messages, GetNextRect(), sPanel, CHECKBOX_FAST_MESSAGES, L"Fast messages"); //BILEL&&YUGI
++		menuHandler.MakeElementSynchronized(gSettings.chkFastMessages);
+ 
+ 		gSettings.chkTopdown = env->addCheckBox(gGameConfig->topdown_view, GetNextRect(), sPanel, CHECKBOX_TOPDOWN, gDataManager->GetSysString(2093).data());
+ 		menuHandler.MakeElementSynchronized(gSettings.chkTopdown);
+@@ -1972,49 +2026,6 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
  	return mProjection;
  }
  
@@ -1837,7 +2916,7 @@ index 7285be4..4b7575b 100644
  irr::core::vector3df getUpVector() {
  	if(gGameConfig->topdown_view)
  		return { 0.f, -1.f, 0.f };
-@@ -2046,7 +2042,7 @@ bool Game::MainLoop() {
+@@ -2046,7 +2057,7 @@ bool Game::MainLoop() {
  	current_topdown = gGameConfig->topdown_view;
  	current_keep_aspect_ratio = gGameConfig->keep_aspect_ratio;
  
@@ -1846,7 +2925,7 @@ index 7285be4..4b7575b 100644
  	UpdateCameraPosition();
  
  	smgr->setAmbientLight(irr::video::SColorf(1.0f, 1.0f, 1.0f));
-@@ -2157,6 +2153,32 @@ bool Game::MainLoop() {
+@@ -2157,6 +2168,32 @@ bool Game::MainLoop() {
  		atkdy = (float)sin(atkframe);
  		driver->beginScene(true, true, irr::video::SColor(0, 0, 0, 0));
  		gMutex.lock();
@@ -1879,7 +2958,7 @@ index 7285be4..4b7575b 100644
  		if(dInfo.isInDuel) {
  			if(dInfo.isReplay)
  				discord.UpdatePresence(DiscordWrapper::REPLAY);
-@@ -2210,41 +2232,6 @@ bool Game::MainLoop() {
+@@ -2210,41 +2247,6 @@ bool Game::MainLoop() {
  			gSoundManager->PlayBGM(SoundManager::BGM::MENU, gGameConfig->loopMusic);
  			DrawBackImage(imageManager.tBackGround_menu, resized);
  		}
@@ -1921,7 +3000,7 @@ index 7285be4..4b7575b 100644
  		if(current_topdown != gGameConfig->topdown_view || current_keep_aspect_ratio != gGameConfig->keep_aspect_ratio) {
  			if(std::exchange(gGameConfig->topdown_view, current_topdown) != gGameConfig->topdown_view)
  				UpdateCameraPosition();
-@@ -3011,6 +2998,7 @@ void Game::ShowCardInfo(uint32_t code, bool resize, imgType type) {
+@@ -3011,6 +3013,7 @@ void Game::ShowCardInfo(uint32_t code, bool resize, imgType type) {
  		} else
  			stDataInfo->setText(L"");
  	}
@@ -1929,7 +3008,7 @@ index 7285be4..4b7575b 100644
  	RefreshCardInfoTextPositions();
  	stText->setText(gDataManager->GetText(code).data());
  }
-@@ -3157,6 +3145,7 @@ void Game::CloseDuelWindow() {
+@@ -3157,6 +3160,7 @@ void Game::CloseDuelWindow() {
  	wPhase->setVisible(false);
  	wPosSelect->setVisible(false);
  	wQuery->setVisible(false);
@@ -1937,7 +3016,7 @@ index 7285be4..4b7575b 100644
  	wReplayControl->setVisible(false);
  	wFileSave->setVisible(false);
  	stHintMsg->setVisible(false);
-@@ -3341,59 +3330,6 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
+@@ -3341,59 +3345,6 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
  	else
  		return 2;
  }
@@ -1997,7 +3076,7 @@ index 7285be4..4b7575b 100644
  //the rectangle of the info box of a player (same height rule as the drawing code)
  irr::core::recti Game::PlayerBoxRect(int pl) {
  	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
-@@ -3403,64 +3339,6 @@ irr::core::recti Game::PlayerBoxRect(int pl) {
+@@ -3403,64 +3354,6 @@ irr::core::recti Game::PlayerBoxRect(int pl) {
  	const int h = 24 + 16 * rows + (show_time ? 16 : 2);
  	return pl == 0 ? Resize(304, 3, 456, 3 + h) : Resize(866, 3, 1018, 3 + h);
  }
@@ -2062,7 +3141,7 @@ index 7285be4..4b7575b 100644
  void Game::SetPhaseButtons(bool visibility) {
  	if(visibility) {
  		btnDP->setVisible(gGameConfig->alternative_phase_layout || btnDP->isSubElement());
-@@ -3901,7 +3779,7 @@ void Game::OnResize() {
+@@ -3901,7 +3794,7 @@ void Game::OnResize() {
  	wHand->setRelativePosition(ResizeWin(500, 450, 825, 605));
  	wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
  	SetMessageWindow();
@@ -2071,7 +3150,7 @@ index 7285be4..4b7575b 100644
  	wOptions->setRelativePosition(ResizeWinFromCenter(0, 0, wOptions->getRelativePosition().getWidth(), wOptions->getRelativePosition().getHeight(), 135));
  	wPosSelect->setRelativePosition(ResizeWin(340, 200, 935, 410));
  	wCardSelect->setRelativePosition(ResizeWin(320, 100, 1000, 400));
-@@ -3911,7 +3789,7 @@ void Game::OnResize() {
+@@ -3911,7 +3804,7 @@ void Game::OnResize() {
  	wANAttribute->setRelativePosition(ResizeWin(500, 200, 830, 285));
  	wANRace->setRelativePosition(ResizeWin(480, 200, 850, 410));
  	wFileSave->setRelativePosition(ResizeWin(510, 200, 820, 320));
@@ -2081,10 +3160,15 @@ index 7285be4..4b7575b 100644
  	ResizeCardinfoWindow(gGameConfig->keep_cardinfo_aspect_ratio);
  	for(auto& window : repoInfoGui) {
 diff --git a/gframe/game.h b/gframe/game.h
-index 445f2fe..2af1083 100644
+index 445f2fe..76c136e 100644
 --- a/gframe/game.h
 +++ b/gframe/game.h
-@@ -20,6 +20,7 @@
+@@ -1,3 +1,4 @@
++#include <set>
+ #ifndef GAME_H
+ #define GAME_H
+ 
+@@ -20,6 +21,7 @@
  #include "discord_wrapper.h"
  #include "windbot_panel.h"
  #include "ocgapi_types.h"
@@ -2092,7 +3176,7 @@ index 445f2fe..2af1083 100644
  
  struct unzip_payload;
  class CGUISkinSystem;
-@@ -60,21 +61,7 @@ namespace irr {
+@@ -60,21 +62,7 @@ namespace irr {
  	}
  }
  namespace ygo {
@@ -2115,7 +3199,7 @@ index 445f2fe..2af1083 100644
  
  class GitRepo;
  
-@@ -521,26 +508,15 @@ struct game_field_elements {
+@@ -521,26 +509,15 @@ struct game_field_elements {
  	irr::gui::IGUIButton* btnFieldViewOpp;
  	irr::gui::IGUIButton* btnFieldViewAll;
  	irr::gui::IGUIButton* phase_glow{ nullptr }; //BILEL&&YUGI: the button of the CURRENT phase (set by MSG_NEW_PHASE), the only one that glows
@@ -2150,8 +3234,29 @@ index 445f2fe..2af1083 100644
  	//restart
  	irr::gui::IGUIButton* btnRestartSingle;
  	//swap
-@@ -588,7 +564,7 @@ public:
+@@ -586,9 +563,28 @@ public:
+ 	void DrawPyramidZones(); //BILEL&&YUGI
+ 	void DrawPyramidWindow(); //BILEL&&YUGI
  	void OpenPyramidWindow(int p); //BILEL&&YUGI
++	//BILEL&&YUGI: bilelyugi_fx.cpp
++	int GetPyramidPile(int p);
++	int GetPyramidLayers(int p);
++	void PyramidHint(uint64_t data);
++	int py_dest{ -1 }, py_tier[2]{}, py_lock[2]{};
++	ClientCard* py_hover{ nullptr };
++	std::set<ClientCard*> py_seen; //cards just shown to me by an effect
++	bool py_wait{ false }; //the duel waits until I close the Pyramid window
++	int MessageFrames(int frames) const;
++	void WaitMessage(int frames, std::unique_lock<epro::mutex>& lock);
++	void PlaceTip(const std::wstring& text, const irr::core::recti* box, irr::core::vector2di mouse);
++	std::wstring HintText(uint64_t desc) const;
++	void ShowBanner(const std::wstring& text, std::unique_lock<epro::mutex>& lock);
++	void DrawBanner();
++	struct { wchar_t symbol{ 0 }; std::wstring title, line; uint32_t start{ 0 }, length{ 0 }; } banner;
++	float view_back[3]{}; int view_back_idx{ 0 }; uint32_t view_back_at{ 0 };
++	void VexArrival(int player, int location, int sequence);
++	uint32_t vex_arrival[2][10]{}; //time a card was Vex-set in each Vex zone: 0-4 monsters, 5-9 Spells/Traps
++	irr::gui::CGUITTFont* bannerFont{ nullptr };
  	void DrawGUI();
  	void DrawSpec();
 -	void DrawBackImage(irr::video::ITexture* texture, bool resized);
@@ -2159,7 +3264,7 @@ index 445f2fe..2af1083 100644
  	void ShowElement(irr::gui::IGUIElement* element, int autoframe = 0);
  	void HideElement(irr::gui::IGUIElement* element, bool set_action = false);
  	void PopupElement(irr::gui::IGUIElement* element, int hideframe = 0);
-@@ -628,10 +604,30 @@ public:
+@@ -628,10 +624,33 @@ public:
  	void UpdateExtraRules(bool set = false);
  	int GetMasterRule(uint64_t param, uint32_t forbidden = 0, int* truerule = 0);
  	void ResizePhaseButtons();
@@ -2180,7 +3285,10 @@ index 445f2fe..2af1083 100644
 +	void HandSlot(int player, size_t index, size_t count, bool hovered, float& px, float& py, float& height) const;
 +	irr::core::vector3df ScreenToHandPlane(float px, float py) const;
 +	void ScaleHandCard(irr::core::matrix4& m, float height_px) const;
-+	enum BoardPic { BP_ZONE_MONSTER, BP_ZONE_SPELL, BP_ZONE_LIT, BP_TURN_MEDAL, BP_TURN_DIGITS, BP_PY_ZONE, BP_COUNT };
++	enum BoardPic { BP_ZONE_MONSTER, BP_ZONE_SPELL, BP_ZONE_LIT, BP_TURN_MEDAL, BP_TURN_DIGITS, BP_PY_ZONE,
++		BP_BOARD, BP_MAIN0, BP_MAIN1, BP_ST0, BP_ST1, BP_EXTRA_M, BP_DECK, BP_GRAVE, BP_BANISHED, BP_FIELD, BP_ZONE_NEW, BP_COUNT };
++	void DrawBoardMat();
++	void DrawBoardZones();
 +	std::pair<irr::video::ITexture*, bool> board_pics[BP_COUNT]{};
 +	irr::video::ITexture* BoardTexture(BoardPic pic);
 +	void DrawVexZones();
@@ -2191,7 +3299,7 @@ index 445f2fe..2af1083 100644
  	void SetPhaseButtons(bool visibility = false);
  	void SetMessageWindow();
  	void ResizeCardinfoWindow(bool keep_ratio);
-@@ -791,6 +787,9 @@ public:
+@@ -791,6 +810,9 @@ public:
  	irr::gui::CGUITTFont* numFont;
  	irr::gui::CGUITTFont* adFont;
  	irr::gui::CGUITTFont* lpcFont;
@@ -2201,7 +3309,7 @@ index 445f2fe..2af1083 100644
  	std::map<irr::gui::CGUIImageButton*, uint32_t> imageLoading;
  	//hint text
  	irr::gui::IGUIStaticText* stHintMsg;
-@@ -838,7 +837,6 @@ extern Game* mainGame;
+@@ -838,7 +860,6 @@ extern Game* mainGame;
  //BILEL&&YUGI Stage B: current camera position / target (game.cpp)
  irr::core::vector3df getPosition();
  irr::core::vector3df getTarget();
@@ -2209,7 +3317,7 @@ index 445f2fe..2af1083 100644
  irr::core::vector3df getUpVector();
  
  template<typename T>
-@@ -895,8 +893,6 @@ constexpr float FIELD_X = 4.2f;
+@@ -895,8 +916,6 @@ constexpr float FIELD_X = 4.2f;
  constexpr float FIELD_Y = 8.0f;
  constexpr float FIELD_Z = 7.8f;
  constexpr float FIELD_ANGLE = 0.798055715f; //(std::atan(FIELD_Y / FIELD_Z))
@@ -2218,11 +3326,39 @@ index 445f2fe..2af1083 100644
  
  constexpr float CAMERA_LEFT = -0.8227f; //BILEL&&YUGI: was -0.90: the board is centred in the free part of the window (right of the 400 px card panel), x = 883 of 1366
  constexpr float CAMERA_RIGHT = 0.45f;
+diff --git a/gframe/game_config.inl b/gframe/game_config.inl
+index ba93e42..d7b2265 100644
+--- a/gframe/game_config.inl
++++ b/gframe/game_config.inl
+@@ -60,6 +60,7 @@ OPTION_ALIASED(bool, chkHideHintButton, hide_hint_button, true)
+ OPTION_ALIASED(bool, chkAutoRPS, auto_rps, false)
+ OPTION(bool, draw_field_spell, true)
+ OPTION(bool, quick_animation, false)
++OPTION(bool, fast_messages, false)
+ OPTION(bool, alternative_phase_layout, false)
+ OPTION(bool, topdown_view, false)
+ OPTION(bool, keep_aspect_ratio, false)
 diff --git a/gframe/generic_duel.cpp b/gframe/generic_duel.cpp
-index 7741ffa..ddb2ce6 100644
+index 7741ffa..4b30d30 100644
 --- a/gframe/generic_duel.cpp
 +++ b/gframe/generic_duel.cpp
-@@ -989,7 +989,8 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+@@ -847,6 +847,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+ 		case 1:
+ 		case 2:
+ 		case 3:
++		case 231: //BILEL&&YUGI: big announcement for one player
+ 		case 5: {
+ 			SEND(cur_player[player]);
+ 			record = false;
+@@ -862,6 +863,7 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+ 			ResendToAll(cur_player[player]);
+ 			break;
+ 		}
++		case 230: //BILEL&&YUGI: places of the Pyramid cards (never a card number)
+ 		case 10:
+ 		case 201:
+ 		case 202:
+@@ -989,7 +991,8 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
  			/*uint32_t code = */BufferIO::Read<uint32_t>(pbuf);
  			/*uint32_t controler = */BufferIO::Read<uint8_t>(pbuf);
  			uint8_t location = BufferIO::Read<uint8_t>(pbuf);
@@ -2245,8 +3381,40 @@ index a132e11..335e112 100644
  				default:
  					break;
  				}
+diff --git a/gframe/menu_handler.h b/gframe/menu_handler.h
+index 7c7c9d2..6b56a83 100644
+--- a/gframe/menu_handler.h
++++ b/gframe/menu_handler.h
+@@ -281,6 +281,7 @@ enum GUI {
+ 	CHECKBOX_IGNORE_OPPONENTS,
+ 	CHECKBOX_IGNORE_SPECTATORS,
+ 	CHECKBOX_QUICK_ANIMATION,
++	CHECKBOX_FAST_MESSAGES,
+ 	CHECKBOX_AUTO_CHAIN_ORDER,
+ 	CHECKBOX_NO_CHAIN_DELAY,
+ 	CHECKBOX_ALTERNATIVE_PHASE_LAYOUT,
+diff --git a/gframe/settings_window.h b/gframe/settings_window.h
+index 3b0ca49..47b71ed 100644
+--- a/gframe/settings_window.h
++++ b/gframe/settings_window.h
+@@ -23,6 +23,7 @@ struct SettingsPane {
+ 	irr::gui::IGUICheckBox* chkIgnoreOpponents;
+ 	irr::gui::IGUICheckBox* chkIgnoreSpectators;
+ 	irr::gui::IGUICheckBox* chkQuickAnimation;
++	irr::gui::IGUICheckBox* chkFastMessages; //BILEL&&YUGI
+ 	irr::gui::IGUICheckBox* chkTopdown;
+ 	irr::gui::IGUICheckBox* chkKeepFieldRatio;
+ 	irr::gui::IGUICheckBox* chkAlternativePhaseLayout;
+@@ -76,6 +77,7 @@ struct SettingsWindow {
+ 	irr::gui::IGUICheckBox* chkIgnoreOpponents;
+ 	irr::gui::IGUICheckBox* chkIgnoreSpectators;
+ 	irr::gui::IGUICheckBox* chkQuickAnimation;
++	irr::gui::IGUICheckBox* chkFastMessages; //BILEL&&YUGI
+ 	irr::gui::IGUICheckBox* chkTopdown;
+ 	irr::gui::IGUICheckBox* chkKeepFieldRatio;
+ 	irr::gui::IGUICheckBox* chkKeepCardRatio;
 diff --git a/gframe/single_mode.cpp b/gframe/single_mode.cpp
-index f23180c..1228798 100644
+index f23180c..21621fa 100644
 --- a/gframe/single_mode.cpp
 +++ b/gframe/single_mode.cpp
 @@ -78,7 +78,7 @@ int SingleMode::SinglePlayThread(DuelOptions&& duelOptions) {
@@ -2258,6 +3426,51 @@ index f23180c..1228798 100644
  	is_continuing = false;
  	is_restarting = false;
  	auto rnd = Utils::GetRandomNumberGenerator();
+@@ -375,6 +375,10 @@ bool SingleMode::SinglePlayAnalyze(CoreUtils::Packet& packet) {
+ 				analyze = player != 0;
+ 				break;
+ 			}
++			case 231: //BILEL&&YUGI: big announcement for one player
++				analyze = player == 0;
++				break;
++			case 230: //BILEL&&YUGI: places of the Pyramid cards
+ 			case 10:
+ 			case 200:
+ 			case 201:
+diff --git a/gframe/sound_manager.cpp b/gframe/sound_manager.cpp
+index 6a4e67c..6f91e44 100644
+--- a/gframe/sound_manager.cpp
++++ b/gframe/sound_manager.cpp
+@@ -137,7 +137,12 @@ void SoundManager::RefreshSoundsList() {
+ 		{NEXT_TURN, EPRO_TEXT("./sound/nextturn.{}"sv)},
+ 		{PHASE, EPRO_TEXT("./sound/phase.{}"sv)},
+ 		{PLAYER_ENTER, EPRO_TEXT("./sound/playerenter.{}"sv)},
+-		{CHAT, EPRO_TEXT("./sound/chatmessage.{}"sv)}
++		{CHAT, EPRO_TEXT("./sound/chatmessage.{}"sv)},
++		{VEX_SET, EPRO_TEXT("./sound/bilelyugi_vexset.{}"sv)}, //BILEL&&YUGI
++		{VEX_LAND, EPRO_TEXT("./sound/bilelyugi_vexland.{}"sv)},
++		{VEX_ABILITY, EPRO_TEXT("./sound/bilelyugi_ability.{}"sv)},
++		{PYRAMID, EPRO_TEXT("./sound/bilelyugi_pyramid.{}"sv)},
++		{SUMMA, EPRO_TEXT("./sound/bilelyugi_summa.{}"sv)}
+ 	};
+ 	const auto extensions = mixer->GetSupportedSoundExtensions();
+ 	for(const auto& sound : fx) {
+diff --git a/gframe/sound_manager.h b/gframe/sound_manager.h
+index 4653c51..bf33a3c 100644
+--- a/gframe/sound_manager.h
++++ b/gframe/sound_manager.h
+@@ -47,6 +47,11 @@ public:
+ 		PHASE,
+ 		PLAYER_ENTER,
+ 		CHAT,
++		VEX_SET, //BILEL&&YUGI
++		VEX_LAND,
++		VEX_ABILITY,
++		PYRAMID,
++		SUMMA,
+ 		SFX_TOTAL_SIZE
+ 	};
+ 	enum BGM {
 diff --git a/gframe/windbot_panel.cpp b/gframe/windbot_panel.cpp
 index 860d893..28ee5f8 100644
 --- a/gframe/windbot_panel.cpp
