@@ -2,7 +2,7 @@ name: Build BilelYugi client
 on:
   workflow_dispatch:
   push:
-    branches: [lead-v13]
+    branches: [lead-v14]
 env:
   DEPENDENCIES_BASE_URL: https://github.com/edo9300/edopro-vcpkg-cache/releases/latest/download
 jobs:
@@ -118,7 +118,7 @@ jobs:
       - name: Keep the client file
         uses: actions/upload-artifact@v4
         with:
-          name: BilelYugi-client-lead-v13
+          name: BilelYugi-client-lead-v14
           path: |
             edopro/bin/**/ygoprodll.exe
           if-no-files-found: error
