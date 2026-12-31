@@ -3149,7 +3149,7 @@ index f81575f..7466ffc 100644
  		imageManager.draw2DImageFilterScaled(texture, dest_size, bg_size);
  	else
 diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
-index 4d1fe74..f72643e 100644
+index 4d1fe74..57102b3 100644
 --- a/gframe/duelclient.cpp
 +++ b/gframe/duelclient.cpp
 @@ -247,11 +247,11 @@ catch(...) { what = def; }
@@ -3255,7 +3255,16 @@ index 4d1fe74..f72643e 100644
  		case HINT_EVENT: {
  			event_string = gDataManager->GetDesc(data, mainGame->dInfo.compat_mode).data();
  			break;
-@@ -1419,8 +1464,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1415,12 +1460,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			break;
+ 		}
+ 		case HINT_OPSELECTED: {
++			{ //BILEL&&YUGI v14: "Pass", "Nothing to use now", "No answer" (symbol U+E907) are not news: no message for them
++				const auto choice = gDataManager->GetDesc(data, mainGame->dInfo.compat_mode);
++				if(!choice.empty() && choice[0] == 0xE907)
++					break;
++			}
+ 			std::wstring text(epro::format(gDataManager->GetSysString(player == 0 ? 1510 : 1512), gDataManager->GetDesc(data, mainGame->dInfo.compat_mode)));
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3266,7 +3275,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_EFFECT: {
-@@ -1428,7 +1473,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1428,7 +1478,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->showcardcode = data;
  			mainGame->showcarddif = 0;
  			mainGame->showcard = 1;
@@ -3275,7 +3284,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_RACE: {
-@@ -1436,8 +1481,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1436,8 +1486,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3286,7 +3295,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_ATTRIB: {
-@@ -1445,8 +1490,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1445,8 +1495,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3297,7 +3306,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_CODE: {
-@@ -1454,8 +1499,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1454,8 +1504,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3308,7 +3317,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_NUMBER: {
-@@ -1463,8 +1508,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1463,8 +1513,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3319,7 +3328,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_CARD: {
-@@ -1473,7 +1518,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1473,7 +1523,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->showcarddif = 0;
  			mainGame->showcard = 1;
  			Play(SoundManager::SFX::ACTIVATE);
@@ -3328,7 +3337,7 @@ index 4d1fe74..f72643e 100644
  			break;
  		}
  		case HINT_ZONE: {
-@@ -1932,11 +1977,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1932,11 +1982,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		info.controler = mainGame->LocalPlayer(info.controler);
  		uint64_t desc = CompatRead<uint32_t, uint64_t>(pbuf);
  		std::wstring text;
@@ -3351,7 +3360,7 @@ index 4d1fe74..f72643e 100644
  							   epro::sprintf(gDataManager->GetSysString(221), gDataManager->GetName(code), gDataManager->FormatLocation(info.location, info.sequence)),
  							   gDataManager->GetSysString(223));
  		} else {
-@@ -1951,6 +2005,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1951,6 +2010,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.highlighting_card = pcard;
  		}
  		mainGame->stQMessage->setText(text.data());
@@ -3359,7 +3368,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1960,6 +2015,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1960,6 +2020,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		mainGame->dField.highlighting_card = 0;
  		mainGame->stQMessage->setText(gDataManager->GetDesc(desc, mainGame->dInfo.compat_mode).data());
@@ -3367,7 +3376,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1995,6 +2051,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1995,6 +2056,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				return false;
  			}
  		}
@@ -3381,7 +3390,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->dField.ShowSelectOption(select_hint, false);
  		select_hint = 0;
  		return false;
-@@ -2036,10 +2099,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2036,10 +2104,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -3404,7 +3413,7 @@ index 4d1fe74..f72643e 100644
  		if (panelmode) {
  			mainGame->wCardSelect->setText(text.data());
  			mainGame->dField.ShowSelectCard(select_ready);
-@@ -2117,8 +2190,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2117,8 +2195,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -3414,7 +3423,7 @@ index 4d1fe74..f72643e 100644
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		select_hint = 0;
  		if (panelmode) {
-@@ -2238,12 +2310,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2238,12 +2315,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.ShowChainCard();
  		} else {
  			if(!forced) {
@@ -3435,7 +3444,7 @@ index 4d1fe74..f72643e 100644
  				mainGame->PopupElement(mainGame->wQuery);
  			}
  		}
-@@ -2626,6 +2703,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2626,6 +2708,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				pcard = mainGame->dField.GetCard(controller, location, sequence);
  			if (code != 0)
  				pcard->SetCode(code);
@@ -3449,7 +3458,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->AddLog(epro::format(L"*[{}]", gDataManager->GetName(code)), code);
  			if (location & (LOCATION_EXTRA | LOCATION_DECK) || location == 0) {
  				if(count == 1 && location != 0) {
-@@ -2650,6 +2734,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2650,6 +2739,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  					field_confirm.push_back(pcard);
  			}
  		}
@@ -3465,7 +3474,7 @@ index 4d1fe74..f72643e 100644
  		if (field_confirm.size() > 0) {
  			std::map<ClientCard*, bool> public_status;
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
-@@ -2841,7 +2934,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2841,7 +2939,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		auto checkextra = [&buff, compat = mainGame->dInfo.compat_mode] (int idx, ClientCard* pcard) -> bool {
  			if(compat)
@@ -3474,7 +3483,7 @@ index 4d1fe74..f72643e 100644
  			return buff.bitGet(idx);
  		};
  		auto lock = LockIf();
-@@ -2990,6 +3083,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2990,6 +3088,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		mainGame->btnSP->setSubElement(false);
  		mainGame->btnPP->setVisible(false);
  		mainGame->btnPP->setSubElement(false);
@@ -3483,7 +3492,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->btnM1->setVisible(false);
  		mainGame->btnM1->setSubElement(false);
  		mainGame->btnBP->setVisible(false);
-@@ -3002,6 +3097,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3002,6 +3102,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->btnDP->setVisible(true);
  			mainGame->btnSP->setVisible(true);
  			mainGame->btnPP->setVisible(true);
@@ -3491,7 +3500,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->btnM1->setVisible(true);
  			mainGame->btnBP->setVisible(true);
  			mainGame->btnBP->setPressed(false);
-@@ -3026,9 +3122,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3026,9 +3127,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		case PHASE_PYRAMID: //BILEL&&YUGI
  			event_string = L"Pyramid Phase";
  			mainGame->btnPP->setVisible(true);
@@ -3508,7 +3517,7 @@ index 4d1fe74..f72643e 100644
  		case PHASE_STANDBY:
  			event_string = gDataManager->GetSysString(21).data();
  			mainGame->btnSP->setVisible(true);
-@@ -3134,7 +3236,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3134,7 +3241,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				ClientCard* pcard = mainGame->dField.GetCard(previous.controler, previous.location, previous.sequence);
  				pcard->py_from = pcard->IsPyramidHidden(); //BILEL&&YUGI: leaving the py zone
  				if(pcard->py_from && previous.controler <= 1)
@@ -3525,7 +3534,7 @@ index 4d1fe74..f72643e 100644
  				if (pcard->code != code && (code != 0 || current.location == LOCATION_EXTRA))
  					pcard->SetCode(code);
  				pcard->cHint = 0;
-@@ -3175,7 +3285,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3175,7 +3290,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  						}
  						//BILEL&&YUGI: Pyramid cards fly more slowly, one after the other
  						const bool py_move = pcard->py_from || pcard->IsPyramidHidden();
@@ -3534,7 +3543,7 @@ index 4d1fe74..f72643e 100644
  						if (current.location == LOCATION_HAND) {
  							for (const auto& hcard : mainGame->dField.hand[current.controler])
  								mainGame->dField.MoveCard(hcard, py_frames);
-@@ -3185,7 +3295,14 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3185,7 +3300,14 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  							for(const auto& hcard : mainGame->dField.hand[previous.controler])
  								mainGame->dField.MoveCard(hcard, 10);
  						}
@@ -3550,7 +3559,7 @@ index 4d1fe74..f72643e 100644
  					}
  				}
  			} else if (!(previous.location & LOCATION_OVERLAY)) {
-@@ -3322,7 +3439,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3322,7 +3444,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			Play(SoundManager::SFX::SUMMON);
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3559,7 +3568,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->showcardcode = code;
  			mainGame->showcarddif = 0;
  			mainGame->showcardp = 0;
-@@ -3344,7 +3461,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3344,7 +3466,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			Play(SoundManager::SFX::SPECIAL_SUMMON);
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3568,7 +3577,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->showcardcode = code;
  			mainGame->showcarddif = 1;
  			mainGame->showcard = 5;
-@@ -3369,7 +3486,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3369,7 +3491,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		pcard->position = info.position;
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3577,7 +3586,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->dField.MoveCard(pcard, 10);
  			mainGame->WaitFrameSignal(11, lock);
  			mainGame->showcardcode = code;
-@@ -3452,7 +3569,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3452,7 +3574,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  	case MSG_CHAINED: {
  		const auto ct = BufferIO::Read<uint8_t>(pbuf);
  		auto lock = LockIf();
@@ -3586,7 +3595,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->dField.chains.push_back(mainGame->dField.current_chain);
  		if (ct > 1 && !mainGame->dInfo.isCatchingUp)
  			mainGame->WaitFrameSignal(20, lock);
-@@ -3487,7 +3604,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3487,7 +3609,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				target->is_showchaintarget = false;
  			chain.chain_card->is_showchaintarget = false;
  		}
@@ -3600,7 +3609,7 @@ index 4d1fe74..f72643e 100644
  		return true;
  	}
  	case MSG_CHAIN_NEGATED:
-@@ -3534,6 +3657,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3534,6 +3662,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		for(uint32_t i = 0; i < count; ++i) {
  			CoreUtils::loc_info info = CoreUtils::ReadLocInfo(pbuf, mainGame->dInfo.compat_mode);
  			ClientCard* pcard = mainGame->dField.GetCard(mainGame->LocalPlayer(info.controler), info.location, info.sequence);
@@ -3609,7 +3618,7 @@ index 4d1fe74..f72643e 100644
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			pcard->is_highlighting = true;
  			if(mainGame->dInfo.curMsg == MSG_BECOME_TARGET)
-@@ -3804,12 +3929,11 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3804,12 +3934,11 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		float xd, yd;
  		if (!is_direct) {
  			mainGame->dField.attack_target = mainGame->dField.GetCard(info2.controler, info2.location, info2.sequence);
@@ -3624,7 +3633,7 @@ index 4d1fe74..f72643e 100644
  			xd = 3.95f;
  			yd = (info1.controler == 0) ? -3.5f : 3.5f;
  		}
-@@ -3862,7 +3986,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3862,7 +3991,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		return true;
  	}
  	case MSG_ATTACK_DISABLED: {
@@ -3633,7 +3642,7 @@ index 4d1fe74..f72643e 100644
  		return true;
  	}
  	case MSG_DAMAGE_STEP_START: {
-@@ -4242,6 +4366,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -4242,6 +4371,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			push_range(LOCATION_EXTRA);
  			mainGame->dField.extra_p_count[p] = CompatRead<uint8_t, uint32_t>(pbuf);
  		}
@@ -3657,7 +3666,7 @@ index 4d1fe74..f72643e 100644
  		mainGame->dInfo.startlp = std::max(mainGame->dInfo.lp[0], mainGame->dInfo.lp[1]);
  		mainGame->dField.RefreshAllCards();
  		const auto solving_chains = CompatRead<uint8_t, uint32_t>(pbuf);
-@@ -4279,7 +4420,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -4279,7 +4425,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  					mainGame->dField.current_chain.chain_pos.Y += chc * 0.25f;
  				mainGame->dField.chains.push_back(mainGame->dField.current_chain);
  			}
@@ -3666,7 +3675,7 @@ index 4d1fe74..f72643e 100644
  			mainGame->dField.last_chain = true;
  		}
  		break;
-@@ -4617,7 +4758,7 @@ void DuelClient::BroadcastReply(evutil_socket_t fd, short events, void* arg) {
+@@ -4617,7 +4763,7 @@ void DuelClient::BroadcastReply(evutil_socket_t fd, short events, void* arg) {
  				return epro::format(L"MR {}", (rule == 0) ? 3 : rule);
  			};
  			auto GetIsCustom = [&packet,&rule, is_compact_mode] {
