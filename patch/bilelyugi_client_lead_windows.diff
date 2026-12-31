@@ -2482,7 +2482,7 @@ index cd1263b..5742d9b 100644
  		return (type & (TYPE_MONSTER | TYPE_RITUAL)) == (TYPE_MONSTER | TYPE_RITUAL);
  	}
 diff --git a/gframe/deck_con.cpp b/gframe/deck_con.cpp
-index 86296d5..b4377a6 100644
+index 86296d5..8978da4 100644
 --- a/gframe/deck_con.cpp
 +++ b/gframe/deck_con.cpp
 @@ -1535,10 +1535,12 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
@@ -2522,12 +2522,12 @@ index 86296d5..b4377a6 100644
  bool DeckBuilder::push_side(const CardDataC* pointer, int seq, bool forced) {
  	auto& container = current_deck.side;
 -	if(!mainGame->is_siding && !forced && container.size() >= 15)
-+	if(!mainGame->is_siding && !forced && container.size() >= MAX_BIG_DECK)
++	if(!mainGame->is_siding && !forced && container.size() >= std::min<size_t>(MAX_BIG_DECK, std::max<size_t>(15, current_deck.main.size()))) //BILEL&&YUGI v14: a big Side Deck is never bigger than the Main Deck
  		return false;
  	if(seq >= 0 && seq < (int)container.size())
  		container.insert(container.begin() + seq, pointer);
 diff --git a/gframe/deck_manager.cpp b/gframe/deck_manager.cpp
-index 0ad250f..3667f54 100644
+index 0ad250f..dc9e28b 100644
 --- a/gframe/deck_manager.cpp
 +++ b/gframe/deck_manager.cpp
 @@ -217,7 +217,7 @@ DeckError DeckManager::CheckDeckContent(const Deck& deck, LFList const* lflist,
@@ -2548,7 +2548,19 @@ index 0ad250f..3667f54 100644
  			return { DeckError::EXTRACOUNT };
  		return { DeckError::NONE };
  	});
-@@ -333,7 +333,7 @@ uint32_t DeckManager::LoadDeck(Deck& deck, const cardlist_type& mainlist, const
+@@ -253,6 +253,11 @@ DeckError DeckManager::CheckDeckSize(const Deck& deck, const DeckSizes& sizes) {
+ 		ret.count.current = static_cast<uint32_t>(deck.side.size());
+ 		ret.count.minimum = sizes.side.min;
+ 		ret.count.maximum = sizes.side.max;
++	} else if(deck.side.size() > 15 && deck.side.size() > deck.main.size()) { //BILEL&&YUGI v14
++		ret.type = DeckError::SIDECOUNT;
++		ret.count.current = static_cast<uint32_t>(deck.side.size());
++		ret.count.minimum = sizes.side.min;
++		ret.count.maximum = static_cast<uint32_t>(deck.main.size());
+ 	}
+ 	return ret;
+ }
+@@ -333,7 +338,7 @@ uint32_t DeckManager::LoadDeck(Deck& deck, const cardlist_type& mainlist, const
  	const CardDataC* cd = nullptr;
  	const bool loadalways = !!extralist;
  	auto is_extra_deck_card = [&](auto* card) {
@@ -4906,20 +4918,37 @@ index 445f2fe..67b2192 100644
  
  constexpr float CAMERA_LEFT = -0.8227f; //BILEL&&YUGI: was -0.90: the board is centred in the free part of the window (right of the 400 px card panel), x = 883 of 1366
  constexpr float CAMERA_RIGHT = 0.45f;
+diff --git a/gframe/game_config.cpp b/gframe/game_config.cpp
+index f03b08c..47c27cb 100644
+--- a/gframe/game_config.cpp
++++ b/gframe/game_config.cpp
+@@ -16,6 +16,11 @@ GameConfig::GameConfig() {
+ 	Load(epro::format("{}/system.conf", porting::internal_storage));
+ #endif
+ 	Load(EPRO_TEXT("./config/system.conf"));
++	if(!big_decks) { //BILEL&&YUGI v14: Main Deck and Side Deck up to 120. The limits saved by an older version are raised one time
++		big_decks = true;
++		if(maxMainDeckSize == 60) maxMainDeckSize = 120;
++		if(maxSideDeckSize == 15) maxSideDeckSize = 120;
++	}
+ 	if(configs.empty()) {
+ 		{
+ 			FileStream conf_file{ EPRO_TEXT("./config/configs.json"), FileStream::in };
 diff --git a/gframe/game_config.inl b/gframe/game_config.inl
-index ba93e42..e9dd66a 100644
+index ba93e42..bd57e01 100644
 --- a/gframe/game_config.inl
 +++ b/gframe/game_config.inl
-@@ -60,6 +60,8 @@ OPTION_ALIASED(bool, chkHideHintButton, hide_hint_button, true)
+@@ -60,6 +60,9 @@ OPTION_ALIASED(bool, chkHideHintButton, hide_hint_button, true)
  OPTION_ALIASED(bool, chkAutoRPS, auto_rps, false)
  OPTION(bool, draw_field_spell, true)
  OPTION(bool, quick_animation, false)
 +OPTION(bool, fast_messages, false)
 +OPTION(int, symbol_set, 3) //BILEL&&YUGI: 0-3 = symbols A-D
++OPTION(bool, big_decks, false) //BILEL&&YUGI v14: the old saved limits (60 and 15) were raised once
  OPTION(bool, alternative_phase_layout, false)
  OPTION(bool, topdown_view, false)
  OPTION(bool, keep_aspect_ratio, false)
-@@ -108,11 +110,11 @@ OPTION(uint8_t, maxImagesPerFrame, 50)
+@@ -108,11 +111,11 @@ OPTION(uint8_t, maxImagesPerFrame, 50)
  OPTION(uint8_t, imageLoadThreads, 4)
  OPTION(uint8_t, imageDownloadThreads, 8)
  OPTION(uint16_t, minMainDeckSize, 40)
@@ -5109,7 +5138,7 @@ index 5e5663c..57b1280 100644
  	irr::video::S3DVertex vArrow[40];
  	irr::video::SColor c2d[4];
 diff --git a/gframe/menu_handler.cpp b/gframe/menu_handler.cpp
-index a132e11..335e112 100644
+index a132e11..6ca770a 100644
 --- a/gframe/menu_handler.cpp
 +++ b/gframe/menu_handler.cpp
 @@ -604,7 +604,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
@@ -5121,6 +5150,15 @@ index a132e11..335e112 100644
  				default:
  					break;
  				}
+@@ -967,7 +967,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
+ 					mainGame->ebSideMin->setText(epro::to_wstring<int>(size.side.min).data());
+ 					mainGame->ebSideMax->setText(epro::to_wstring<int>(size.side.max).data());
+ 				};
+-				static constexpr DeckSizes ocg_deck_sizes{ {40,60}, {0,15}, {0,15} };
++				static constexpr DeckSizes ocg_deck_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
+ 				static constexpr DeckSizes rush_deck_sizes{ {40,60}, {0,15}, {0,15} };
+ 				static constexpr DeckSizes speed_deck_sizes{ {20,30}, {0,6}, {0,6} };
+ 				static constexpr DeckSizes goat_deck_sizes{ {40,60}, {0,999}, {0,15} };
 diff --git a/gframe/menu_handler.h b/gframe/menu_handler.h
 index 7c7c9d2..6b56a83 100644
 --- a/gframe/menu_handler.h
@@ -5133,6 +5171,19 @@ index 7c7c9d2..6b56a83 100644
  	CHECKBOX_AUTO_CHAIN_ORDER,
  	CHECKBOX_NO_CHAIN_DELAY,
  	CHECKBOX_ALTERNATIVE_PHASE_LAYOUT,
+diff --git a/gframe/server_lobby.cpp b/gframe/server_lobby.cpp
+index 8b96310..3650b1b 100644
+--- a/gframe/server_lobby.cpp
++++ b/gframe/server_lobby.cpp
+@@ -137,7 +137,7 @@ void ServerLobby::FillOnlineRooms() {
+ 		roomListTable->setCellText(index, 6, room.description.data());
+ 		roomListTable->setCellText(index, 7, room.started ? gDataManager->GetSysString(1986).data() : gDataManager->GetSysString(1987).data());
+ 
+-		static constexpr DeckSizes normal_sizes{ {40,60}, {0,15}, {0,15} };
++		static constexpr DeckSizes normal_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
+ 
+ 		irr::video::SColor color;
+ 		if(room.started)
 diff --git a/gframe/settings_window.h b/gframe/settings_window.h
 index 3b0ca49..47b71ed 100644
 --- a/gframe/settings_window.h
