@@ -1274,7 +1274,7 @@ index 0000000..c1a96e7
 +}
 diff --git a/gframe/bilelyugi_spread.cpp b/gframe/bilelyugi_spread.cpp
 new file mode 100644
-index 0000000..04b1c84
+index 0000000..ac94959
 --- /dev/null
 +++ b/gframe/bilelyugi_spread.cpp
 @@ -0,0 +1,293 @@
@@ -1434,13 +1434,13 @@ index 0000000..04b1c84
 +			return true;
 +		if(above()) { //a picked card that sticks out of the fan: give it back. The nearest number wins
 +			ClientCard* best = nullptr;
-+			double near = 1e9;
++			double closest = 1e9;
 +			for(size_t i = 0; i < spread.cards.size(); ++i) {
 +				if(!spread.cards[i]->is_selected || !On(static_cast<int>(i)))
 +					continue;
 +				const double d = at.getDistanceFrom(GetSpreadCard(v, static_cast<int>(i)).badge);
-+				if(d < near) {
-+					near = d;
++				if(d < closest) {
++					closest = d;
 +					best = spread.cards[i];
 +				}
 +			}
