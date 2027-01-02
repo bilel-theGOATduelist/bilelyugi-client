@@ -43,7 +43,7 @@ index a693ce9..27fa8e9 100644
  	}
 diff --git a/gframe/bilelyugi_fx.cpp b/gframe/bilelyugi_fx.cpp
 new file mode 100644
-index 0000000..6c12e9d
+index 0000000..3f91245
 --- /dev/null
 +++ b/gframe/bilelyugi_fx.cpp
 @@ -0,0 +1,521 @@
@@ -391,7 +391,7 @@ index 0000000..6c12e9d
 +void Game::ForgetPyramidFaces() {
 +	for(auto& pile : dField.remove)
 +		for(auto* c : pile)
-+			if(c) c->py_known = 0;
++			if(c && !gDataManager->GetOtherSide(c->py_known)) c->py_known = 0; //v16: a double-sided card stays visible
 +}
 +void Game::PyramidPickButtons() {
 +	const auto n = dField.selected_cards.size();
@@ -570,10 +570,10 @@ index 0000000..6c12e9d
 +}
 diff --git a/gframe/bilelyugi_log.cpp b/gframe/bilelyugi_log.cpp
 new file mode 100644
-index 0000000..1b6d793
+index 0000000..c89a7bf
 --- /dev/null
 +++ b/gframe/bilelyugi_log.cpp
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,601 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead, v13): THE DUEL LOG. Every action of the duel, with card pictures, in the tab "Duel log" next to the normal log.
 +//DuelLogMessage reads every message of the engine BEFORE the client changes its field. It only reads: it can never change the duel.
 +//A card the player may not see has the number 0 here too: the log never tells a hidden card.
@@ -677,7 +677,7 @@ index 0000000..1b6d793
 +	std::unique_lock<epro::mutex> lock(gMutex, std::defer_lock);
 +	if(!dInfo.isCatchingUp) lock.lock();
 +	switch(type) { //these messages do not end a move
-+	case MSG_HINT: case MSG_UPDATE_DATA: case MSG_UPDATE_CARD: case MSG_MOVE: case MSG_SUMMONING: case MSG_SPSUMMONING: case MSG_FLIPSUMMONING: case MSG_SET: case MSG_CHAINING: case MSG_CARD_HINT: case MSG_PLAYER_HINT: case MSG_FIELD_DISABLED:
++	case MSG_HINT: case MSG_SHUFFLE_SET_CARD: case MSG_UPDATE_DATA: case MSG_UPDATE_CARD: case MSG_MOVE: case MSG_SUMMONING: case MSG_SPSUMMONING: case MSG_FLIPSUMMONING: case MSG_SET: case MSG_CHAINING: case MSG_CARD_HINT: case MSG_PLAYER_HINT: case MSG_FIELD_DISABLED:
 +		break;
 +	default: LogFlushMoves();
 +	}
@@ -913,6 +913,86 @@ index 0000000..1b6d793
 +		LogAdd(Who(), 0, L"Shuffles the Deck", C_MOVE, L"", 3);
 +		break;
 +	}
++	//v16 [Bilel]: everything that the original "Log" tells is here too
++	case MSG_MISSED_EFFECT: {
++		const auto at = Loc();
++		LogAdd(at.controler, BufferIO::Read<uint32_t>(p), L"Missed the timing", C_BAD, L"its effect cannot be used");
++		break;
++	}
++	case MSG_CARD_SELECTED: {
++		const auto n = BufferIO::Read<uint32_t>(p);
++		for(uint32_t i = 0; i < n; ++i) {
++			const auto at = Loc();
++			const auto* c = CardAt(at);
++			LogAdd(at.controler, c && !c->IsPyramidHidden() ? c->ShownCode() : 0, L"Chosen", C_INFO, L"in the " + Place(at.location, at.sequence, c && c->IsPyramidHidden()));
++		}
++		break;
++	}
++	case MSG_RANDOM_SELECTED: {
++		const int who = Who();
++		const auto n = BufferIO::Read<uint32_t>(p);
++		for(uint32_t i = 0; i < n; ++i) {
++			const auto at = Loc();
++			const auto* c = CardAt(at);
++			LogAdd(who, c && !c->IsPyramidHidden() ? c->ShownCode() : 0, L"Chosen at random", C_INFO, L"in the " + Place(at.location, at.sequence, c && c->IsPyramidHidden()));
++		}
++		break;
++	}
++	case MSG_CONFIRM_EXTRATOP: {
++		const int who = Who();
++		const auto n = BufferIO::Read<uint32_t>(p);
++		for(uint32_t i = 0; i < n && i < 20; ++i) {
++			LogAdd(who, BufferIO::Read<uint32_t>(p) & 0x7fffffff, L"Shown", C_INFO, L"top of the Extra Deck");
++			p += 6;
++		}
++		break;
++	}
++	case MSG_DECK_TOP: {
++		const int who = Who();
++		BufferIO::Read<uint32_t>(p);
++		if(const auto code = BufferIO::Read<uint32_t>(p) & 0x7fffffff)
++			LogAdd(who, code, L"Top card of the Deck", C_INFO, L"everybody sees it");
++		break;
++	}
++	case MSG_UNEQUIP: {
++		const auto at = Loc();
++		const auto* c = CardAt(at);
++		LogAdd(at.controler, c ? c->ShownCode() : 0, L"No longer equipped", C_MOVE, L"");
++		break;
++	}
++	case MSG_CARD_TARGET: {
++		const auto a = Loc(), b = Loc();
++		const auto *c1 = CardAt(a), *c2 = CardAt(b);
++		LogAdd(a.controler, c1 ? c1->ShownCode() : 0, L"Linked to a card", C_INFO, c2 && c2->ShownCode() ? L"to " + std::wstring{ gDataManager->GetName(c2->ShownCode()) } : L"to a hidden card");
++		break;
++	}
++	case MSG_SHUFFLE_HAND: {
++		LogAdd(Who(), 0, L"Shuffles the hand", C_MOVE, L"", 3);
++		break;
++	}
++	case MSG_SHUFFLE_EXTRA: {
++		LogAdd(Who(), 0, L"Shuffles the Extra Deck", C_MOVE, L"", 3);
++		break;
++	}
++	case MSG_SHUFFLE_SET_CARD: {
++		LogAdd(-1, 0, L"Face-down cards change places", C_MOVE, L"", 3);
++		break;
++	}
++	case MSG_SWAP_GRAVE_DECK: {
++		LogAdd(Who(), 0, L"Exchanges Deck and Graveyard", C_MOVE, L"", 3);
++		break;
++	}
++	case MSG_REVERSE_DECK: {
++		LogAdd(-1, 0, L"The Decks are turned over", C_MOVE, L"", 3);
++		break;
++	}
++	case MSG_LPUPDATE: {
++		const int who = Who();
++		const auto n = BufferIO::Read<uint32_t>(p);
++		if(static_cast<int>(n) != dInfo.lp[who])
++			LogAdd(who, 0, epro::format(L"LP become {}", n), C_LP, epro::format(L"{}  \u2192  {}", dInfo.lp[who], n), 3);
++		break;
++	}
 +	case MSG_WIN: {
 +		const auto raw = BufferIO::Read<uint8_t>(p);
 +		log_link = 0;
@@ -923,8 +1003,28 @@ index 0000000..1b6d793
 +		const auto hint = BufferIO::Read<uint8_t>(p);
 +		const int who = Who();
 +		const auto data = BufferIO::Read<uint64_t>(p);
-+		if(hint != HINT_LOG)
++		if(hint != HINT_LOG) {
++			//v16: the choices and the announcements, in full, on as many lines as they need
++			std::wstring said;
++			switch(hint) {
++			case HINT_OPSELECTED: {
++				const std::wstring choice{ gDataManager->GetDesc(data, false) };
++				if(choice.empty() || choice[0] == 0xE907) return;
++				said = choice;
++				if(said[0] >= 0xE900 && said[0] < 0xE920) said.erase(0, 1);
++				while(!said.empty() && said[0] == L' ') said.erase(0, 1);
++				break;
++			}
++			case HINT_RACE: said = L"Type: " + std::wstring{ gDataManager->FormatRace(data) }; break;
++			case HINT_ATTRIB: said = L"Attribute: " + std::wstring{ gDataManager->FormatAttribute(data) }; break;
++			case HINT_CODE: LogAdd(1 - who, static_cast<uint32_t>(data), L"Says a card name", C_INFO, L""); return;
++			case HINT_NUMBER: said = L"Number: " + std::to_wstring(data); break;
++			default: return;
++			}
++			LogFlushMoves();
++			LogAdd(hint == HINT_OPSELECTED ? who : 1 - who, 0, L"Chose:  " + said, C_INFO, L"", 4);
 +			break;
++		}
 +		LogFlushMoves();
 +		std::wstring text{ gDataManager->GetDesc(data, false) }, symbol;
 +		if(!text.empty() && text[0] >= 0xE900 && text[0] < 0xE920) { symbol = text.substr(0, 1); text.erase(0, 1); }
@@ -982,7 +1082,13 @@ index 0000000..1b6d793
 +	driver->draw2DRectangle(0xff10131b, area, &clip);
 +	driver->draw2DRectangleOutline(area, 0xff4d5667);
 +	const int turn_h = Scale(26), phase_h = Scale(18), card_h = Scale(46), line_h = Scale(30), pad = Scale(4), bar = Scale(10);
-+	const auto Height = [&](const DuelLogEntry& e) { return e.kind == 0 ? turn_h : e.kind == 1 ? phase_h : e.kind == 2 ? card_h : line_h; };
++	const int note_w = area.getWidth() - bar - pad * 2 - Scale(16), note_line = static_cast<int>(textFont->getDimensionustring(L"Ag").Height) + Scale(2);
++	for(auto& e : duelLog)
++		if(e.kind == 4 && e.lines_w != note_w) {
++			e.lines = vexui::WrapText(textFont, e.title, note_w);
++			e.lines_w = note_w;
++		}
++	const auto Height = [&](const DuelLogEntry& e) { return e.kind == 4 ? static_cast<int>(e.lines.size()) * note_line + Scale(8) : e.kind == 0 ? turn_h : e.kind == 1 ? phase_h : e.kind == 2 ? card_h : line_h; };
 +	int total = pad;
 +	for(const auto& e : duelLog) total += Height(e);
 +	log_height = total + pad; log_page = area.getHeight();
@@ -1033,6 +1139,11 @@ index 0000000..1b6d793
 +			tx = pic.LowerRightCorner.X + Scale(7);
 +			if(e.code) log_rows.emplace_back(r, e.code);
 +		}
++		if(e.kind == 4) {
++			for(size_t i = 0; i < e.lines.size(); ++i)
++				Text(textFont, e.lines[i], Rect(tx, y0 + Scale(4) + static_cast<int>(i) * note_line, r.LowerRightCorner.X - Scale(3), y0 + Scale(4) + static_cast<int>(i + 1) * note_line), e.color);
++			continue;
++		}
 +		std::wstring title = e.title;
 +		if(!title.empty() && title[0] >= 0xE900 && title[0] < 0xE920) {
 +			const Rect ic(tx, y0 + h / 2 - Scale(10), tx + Scale(20), y0 + h / 2 + Scale(10));
@@ -1066,15 +1177,16 @@ index 0000000..1b6d793
 +}
 diff --git a/gframe/bilelyugi_side.cpp b/gframe/bilelyugi_side.cpp
 new file mode 100644
-index 0000000..c1a96e7
+index 0000000..610863a
 --- /dev/null
 +++ b/gframe/bilelyugi_side.cpp
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,463 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead, v14-16): the SIDE DECK in the duel, the places of the Phase card and of the Neutral card, and the search line of the card list.
 +//Scripts talk to this file with Duel.Hint:
 +//  HINT_SIDE (234, 0, data)       to everybody: bits 0-3 = 1, bit 4 = player, bits 8-23 = number of cards in his Side Deck. Never a card number.
 +//  HINT_SIDE_CARD (235, p, data)  to player p only: his own cards. 0 = empty the list, otherwise one card number.
 +#include <algorithm>
++#include <cmath>
 +#include <cwctype>
 +#include "game_config.h"
 +#include <irrlicht.h>
@@ -1084,7 +1196,9 @@ index 0000000..c1a96e7
 +#include "client_card.h"
 +#include "client_field.h"
 +#include "data_manager.h"
++#include "duelclient.h"
 +#include "CGUITTFont/CGUITTFont.h"
++#include "bilelyugi_ui.h"
 +
 +namespace ygo {
 +
@@ -1109,12 +1223,114 @@ index 0000000..c1a96e7
 +	side_count[0] = side_count[1] = 0;
 +	side_codes.clear();
 +	side_seen = false;
++	std::fill_n(&vex_mark[0][0], 26, static_cast<uint8_t>(0));
++	neutral_pile.clear();
++	neutral_next.clear();
++	neutral_seen = false;
 +}
-+//place of the pile: the free place of the margin, under the Field Zone side of each player
++//---------------------------------------------------------------- v16: THE NEUTRAL PILE
++//HINT_NEUTRAL (237, 0, data) to everybody. bits 0-3: 1 = a new list begins, 2 = one card (bits 4-5: players who can use it now, bits 8-39: its number), 3 = the list is complete
++void Game::NeutralHint(uint64_t data) {
++	switch(data & 0xf) {
++	case 1:
++		neutral_next.clear();
++		break;
++	case 2:
++		neutral_next.push_back({ static_cast<uint32_t>(data >> 8), static_cast<uint8_t>((((data >> 4) & 1) << LocalPlayer(0)) | (((data >> 5) & 1) << LocalPlayer(1))) });
++		break;
++	case 3:
++		neutral_pile = neutral_next;
++		neutral_seen = true;
++		break;
++	}
++}
++//a click on the pile: all its cards, the ones that I can use now first
++void Game::OpenNeutralList() {
++	if(neutral_pile.empty() || wCardDisplay->isVisible())
++		return;
++	dField.display_cards.clear();
++	side_view.clear();
++	for(int round = 0; round < 2; ++round) {
++		for(const auto& n : neutral_pile) {
++			if((n.users & 1) != (round == 0 ? 1 : 0))
++				continue;
++			side_view.push_back(std::make_shared<ClientCard>());
++			auto* c = side_view.back().get();
++			c->SetCode(n.code);
++			c->controler = 0;
++			c->location = 0;
++			c->position = POS_FACEUP;
++			dField.display_cards.push_back(c);
++		}
++	}
++	wCardDisplay->setText(epro::format(L"Neutral pile ({}): the same cards for both players", neutral_pile.size()).data());
++	dField.ShowLocationCard();
++}
++static const Game::NeutralCard* FindNeutral(const ClientCard* card) {
++	for(const auto& v : mainGame->side_view)
++		if(v.get() == card)
++			for(const auto& n : mainGame->neutral_pile)
++				if(n.code == card->code)
++					return &n;
++	return nullptr;
++}
++bool Game::LabelNeutral(const ClientCard* card, irr::gui::IGUIStaticText* label) {
++	const auto* n = FindNeutral(card);
++	if(!n)
++		return false;
++	const bool now = (n->users & 1) && dInfo.curMsg == MSG_SELECT_IDLECMD && dInfo.player_type < 7 && !dInfo.isReplay;
++	label->setText(now ? L"CLICK TO USE" : (n->users & 1) ? L"READY" : (n->users & 2) ? L"READY FOR HIM" : L"not yet");
++	label->setOverrideColor((n->users & 1) ? Color(0xff6dff8a) : (n->users & 2) ? Color(0xffff8a8a) : Color(0xffb0b0b0));
++	label->setBackgroundColor(Color(0xe0101820));
++	return true;
++}
++//a click on a card of the list. In my Main Phase it is used (the game asks once: are you sure?)
++bool Game::NeutralClick(const ClientCard* card) {
++	const auto* n = FindNeutral(card);
++	if(!n || !(n->users & 1) || dInfo.curMsg != MSG_SELECT_IDLECMD || dInfo.player_type >= 7 || dInfo.isReplay)
++		return false;
++	const int index = static_cast<int>(n - neutral_pile.data());
++	HideElement(wCardDisplay);
++	DuelClient::SetResponseI(11 | ((index + 1) << 16));
++	DuelClient::SendResponse();
++	return true;
++}
++//place of the pile [Bilel 2027-01-02]: OUTSIDE the field, at the right of each player, below his Pyramid and his Main Deck
 +Rect Game::SideRect(int p) const {
 +	const auto* v = matManager.vSideDeck[p];
 +	const auto a = BoardToScreen(v[0].Pos.X, v[0].Pos.Y), b = BoardToScreen(v[3].Pos.X, v[3].Pos.Y);
 +	return { static_cast<int>(std::min(a.X, b.X)), static_cast<int>(std::min(a.Y, b.Y)), static_cast<int>(std::max(a.X, b.X)), static_cast<int>(std::max(a.Y, b.Y)) };
++}
++static bool HasSetcode(const CardDataC* d, uint16_t which) {
++	return std::find(d->setcodes.begin(), d->setcodes.end(), which) != d->setcodes.end();
++}
++//v16: is there a card that the Reload Phase can take? (the cards of the Extra Deck cannot be reloaded)
++bool Game::CanReload() const {
++	return std::any_of(side_codes.begin(), side_codes.end(), [](uint32_t code) {
++		const auto* d = gDataManager->GetCardData(code);
++		if(!d) return false;
++		return !(d->type & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK | 0x10000000)) && !HasSetcode(d, SETCODE_EXTRA_ST);
++	});
++}
++//v16 [Bilel]: always symmetric: the questions open exactly in the middle of the board (above it while the hands are needed), never where the last window was
++void Game::CenterOnBoard(irr::gui::IGUIElement* e) {
++	if(!e || is_building)
++		return;
++	const bool question = e == wQuery || e == wOptions || e == wFTSelect || e == wPosSelect || e == wCardSelect || e == wCardDisplay || e == wANNumber || e == wANCard || e == wANAttribute || e == wANRace || e == wMessage || e == wACMessage || e == wHand;
++	if(!question || (!dInfo.isInDuel && e != wFTSelect && e != wHand))
++		return;
++	for(const auto& f : fadingList)
++		if(f.guiFading == e && !f.isFadein) //it is still closing: its size on the screen is not its real size
++			return;
++	auto area = FieldRect();
++	if(gGameConfig->alternative_phase_layout)
++		area.LowerRightCorner.X -= ResizeX(56);
++	const auto size = e->getRelativePosition();
++	const auto c = area.getCenter();
++	int x = c.X - size.getWidth() / 2, y = c.Y - size.getHeight() / 2;
++	x = std::max(LeftPart() + 2, std::min(x, static_cast<int>(window_size.Width) - size.getWidth() - 2));
++	y = std::max(4, y);
++	e->setRelativePosition(irr::core::vector2di(x, y));
 +}
 +bool Game::HasMargin() const { return !dInfo.HasFieldFlag(DUEL_SEPARATE_PZONE) && !dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD); }
 +//the pile on the board (3D part)
@@ -1146,12 +1362,48 @@ index 0000000..c1a96e7
 +	for(int seq = 6; seq < 8; ++seq) {
 +		const auto* v = matManager.getSzone()[0][seq];
 +		const float g = 0.06f;
-+		DrawBoardPicture(seq == 6 ? BP_PHASE_CARD : BP_NEUTRAL, std::min(v[0].Pos.X, v[3].Pos.X) - g, std::min(v[0].Pos.Y, v[3].Pos.Y) - g, std::max(v[0].Pos.X, v[3].Pos.X) + g, std::max(v[0].Pos.Y, v[3].Pos.Y) + g);
++		const float x1 = std::min(v[0].Pos.X, v[3].Pos.X), x2 = std::max(v[0].Pos.X, v[3].Pos.X), y1 = std::min(v[0].Pos.Y, v[3].Pos.Y), y2 = std::max(v[0].Pos.Y, v[3].Pos.Y);
++		DrawBoardPicture(seq == 6 ? BP_PHASE_CARD : BP_NEUTRAL, x1 - g, y1 - g, x2 + g, y2 + g);
++		if(seq == 7 && !neutral_pile.empty() && !dField.szone[0][7] && !dField.szone[1][7]) { //the pile, face-up; a card that I can use now lies on top
++			const auto top = std::find_if(neutral_pile.begin(), neutral_pile.end(), [](const NeutralCard& n) { return n.users & 1; });
++			const int count = static_cast<int>(neutral_pile.size());
++			const float cx = (x1 + x2) / 2.f, cy = (y1 + y2) / 2.f, w = 0.34f, h = 0.5f;
++			const Color white(0xffffffff);
++			auto material = matManager.mCard;
++			for(int i = 0; i < count; ++i) {
++				const float z = 0.01f + 0.012f * i;
++				if(i == count - 1)
++					material.setTexture(0, imageManager.GetTextureCard(top != neutral_pile.end() ? top->code : neutral_pile.front().code, imgType::ART));
++				else
++					material.setTexture(0, imageManager.tCover[0]);
++				driver->setMaterial(material);
++				const irr::video::S3DVertex q[4] = { { cx - w, cy - h, z, 0, 0, 1, white, 0, 0 }, { cx + w, cy - h, z, 0, 0, 1, white, 1, 0 }, { cx - w, cy + h, z, 0, 0, 1, white, 0, 1 }, { cx + w, cy + h, z, 0, 0, 1, white, 1, 1 } };
++				driver->drawVertexPrimitiveList(q, 4, matManager.iRectangle, 2);
++			}
++		}
 +	}
 +}
 +//the numbers and the click zones (2D part)
 +void Game::DrawSideNumbers() {
 +	const auto field = FieldRect();
++	//v16: a padlock on a sealed card, a key on an awakened one. Both players see them
++	if(dInfo.isInDuel && vexui::ButtonFace::draw_icon) {
++		for(int p = 0; p < 2; ++p) {
++			for(int s = 0; s < 13; ++s) {
++				const auto* c = vex_mark[p][s] ? dField.szone[p][s] : nullptr;
++				if(!c || c->is_moving || (c->position & POS_FACEUP))
++					continue;
++				const auto* v = matManager.getSzone()[p][s];
++				const auto a = BoardToScreen(v[0].Pos.X, v[0].Pos.Y), b = BoardToScreen(v[3].Pos.X, v[3].Pos.Y);
++				const bool sealed = vex_mark[p][s] == 2;
++				const int h = static_cast<int>(std::abs(a.Y - b.Y) * (sealed ? 0.30f : 0.22f)), x = static_cast<int>((a.X + b.X) / 2.f), y = static_cast<int>((a.Y + b.Y) / 2.f) + (sealed ? 0 : h);
++				const Rect r(x - h, y - h, x + h, y + h);
++				driver->draw2DRectangle(Color(sealed ? 0xd0180818 : 0xb0101810), r, &field);
++				driver->draw2DRectangleOutline(r, Color(sealed ? 0xffd05ae0 : 0xffe0b95f));
++				vexui::ButtonFace::draw_icon(sealed ? 0xE90F : 0xE911, r, field);
++			}
++		}
++	}
 +	for(int p = 0; p < 2; ++p) {
 +		if(!dInfo.isInDuel || is_building || is_siding || !HasMargin() || !side_seen) {
 +			btnSideZone[p]->setVisible(false);
@@ -1171,6 +1423,54 @@ index 0000000..c1a96e7
 +		const irr::core::ustring label{ epro::wstringview(L"SIDE") };
 +		const int cy = number.getCenter().Y - number.getHeight() / 8;
 +		DrawShadowText(textFont, label, Rect(number.UpperLeftCorner.X - 10, cy - 10, number.LowerRightCorner.X + 10, cy + 10), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, true, true);
++	}
++	if(dInfo.isInDuel && dField.conti_act && !dInfo.isReplay) { //v16: what the spinning circle wants
++		const auto* v = matManager.vFieldContiAct[dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD)];
++		const auto c = BoardToScreen((v[0].X + v[1].X) / 2.f, (v[0].Y + v[2].Y) / 2.f);
++		const int x = static_cast<int>(c.X), y = static_cast<int>(c.Y);
++		if(field.isPointInside({ x, y })) {
++			const irr::core::ustring label{ epro::wstringview(L"CLICK") };
++			DrawShadowText(textFont, label, Rect(x - 60, y - 10, x + 60, y + 10), Resize(1, 1, 1, 1), 0xffffe08a, 0xff000000, true, true);
++		}
++	}
++	//v16: the sign of a double-sided card on the field
++	if(dInfo.isInDuel && vexui::ButtonFace::draw_icon) {
++		for(int p = 0; p < 2; ++p) {
++			for(int q = 0; q < 12; ++q) {
++				const auto* c = dField.mzone[p].size() > static_cast<size_t>(q) ? dField.mzone[p][q] : nullptr;
++				if(!c || c->is_moving || !(c->position & POS_FACEUP) || !gDataManager->GetOtherSide(c->code))
++					continue;
++				const auto* v = matManager.vFieldMzone[p][q];
++				const auto a = BoardToScreen(v[0].Pos.X, v[0].Pos.Y), b = BoardToScreen(v[3].Pos.X, v[3].Pos.Y);
++				const int h = static_cast<int>(std::abs(a.Y - b.Y) * 0.17f), x = static_cast<int>(a.X * 0.16f + b.X * 0.84f), y = static_cast<int>(a.Y * 0.84f + b.Y * 0.16f);
++				const Rect r(x - h, y - h, x + h, y + h);
++				driver->draw2DRectangle(Color(0xd0101820), r, &field);
++				vexui::ButtonFace::draw_icon(0xE914, r, field);
++			}
++		}
++	}
++	//v16: the Neutral pile: number, light when I can use a card, click zone
++	{
++		const auto* v = matManager.getSzone()[0][7];
++		const bool on = dInfo.isInDuel && !is_building && !is_siding && HasMargin() && neutral_seen && !dField.szone[0][7] && !dField.szone[1][7];
++		const auto a = BoardToScreen(v[0].Pos.X, v[0].Pos.Y), b = BoardToScreen(v[3].Pos.X, v[3].Pos.Y);
++		const Rect r(static_cast<int>(std::min(a.X, b.X)), static_cast<int>(std::min(a.Y, b.Y)), static_cast<int>(std::max(a.X, b.X)), static_cast<int>(std::max(a.Y, b.Y)));
++		auto zone = r;
++		zone.clipAgainst(field);
++		const bool visible = on && zone.getWidth() > 6 && zone.getHeight() > 6;
++		if(visible && btnNeutral->getRelativePosition() != zone)
++			btnNeutral->setRelativePosition(zone);
++		btnNeutral->setVisible(visible);
++		if(visible && !neutral_pile.empty()) {
++			if(std::any_of(neutral_pile.begin(), neutral_pile.end(), [](const NeutralCard& n) { return n.users & 1; })) {
++				const float pulse = 0.5f + 0.5f * std::sin(device->getTimer()->getTime() * 0.005f);
++				for(int i = 0; i < 4; ++i)
++					driver->draw2DRectangleOutline(Rect(r.UpperLeftCorner.X - i, r.UpperLeftCorner.Y - i, r.LowerRightCorner.X + i, r.LowerRightCorner.Y + i), Color(static_cast<uint32_t>(80 + 170 * pulse) / (1 + i / 2), 109, 255, 138));
++			}
++			const auto text = std::to_wstring(neutral_pile.size());
++			const irr::core::ustring utext{ epro::wstringview(text) };
++			DrawShadowText(numFont, utext, Rect(r.UpperLeftCorner.X, r.UpperLeftCorner.Y - 2, r.LowerRightCorner.X, r.UpperLeftCorner.Y + 20), Resize(0, 1, 0, 1), 0xffffff00, 0xff000000, true, true);
++		}
 +	}
 +	//a word under the Phase card and the Neutral card
 +	if(dInfo.isInDuel && HasMargin()) {
@@ -1255,6 +1555,17 @@ index 0000000..c1a96e7
 +	dField.OnEvent(e);
 +}
 +bool Game::SideButtonClick(irr::gui::IGUIElement* caller) {
++	if(caller == btnNeutral) {
++		OpenNeutralList();
++		return true;
++	}
++	if(wCardDisplay->isVisible()) {
++		for(int i = 0; i < 5; ++i) {
++			const auto pos = static_cast<size_t>(scrDisplayList->getPos() / 10 + i);
++			if(caller->getID() == BUTTON_DISPLAY_0 + i && pos < dField.display_cards.size())
++				return NeutralClick(dField.display_cards[pos]);
++		}
++	}
 +	for(int p = 0; p < 2; ++p) {
 +		if(caller == btnSideZone[p]) {
 +			OpenSideList(p);
@@ -1271,10 +1582,71 @@ index 0000000..c1a96e7
 +	return false;
 +}
 +
++//---------------------------------------------------------------- v16: DOUBLE-SIDED CARDS ON THE SCREEN
++//[Bilel 2027-01-02] one big picture, the other side small in its corner; a click turns the card, picture and text together. In the deck editor and in the duel
++class SideView final : public irr::gui::IGUIElement {
++public:
++	SideView(irr::gui::IGUIEnvironment* env, irr::gui::IGUIElement* parent) : IGUIElement(irr::gui::EGUIET_ELEMENT, env, parent, -1, Rect(0, 0, 10, 10)) { drop(); }
++	void draw() override {
++		const auto r = Parent->getAbsolutePosition();
++		const int w = r.getWidth() * 42 / 100, h = w * 254 / 177;
++		const Rect want(r.getWidth() - w - 4, r.getHeight() - h - 4, r.getWidth() - 4, r.getHeight() - 4);
++		if(RelativeRect != want) setRelativePosition(want);
++		if(IsVisible) mainGame->DrawSideView(AbsoluteRect, AbsoluteClippingRect);
++	}
++	bool isPointInside(const irr::core::vector2d<irr::s32>& point) const override {
++		return AbsoluteRect.isPointInside(point) && gDataManager->GetOtherSide(mainGame->showingcard);
++	}
++	bool OnEvent(const irr::SEvent& event) override {
++		if(event.EventType == irr::EET_MOUSE_INPUT_EVENT) {
++			if(event.MouseInput.Event == irr::EMIE_LMOUSE_PRESSED_DOWN) {
++				mainGame->TurnShownCard();
++				return true;
++			}
++			if(event.MouseInput.Event == irr::EMIE_LMOUSE_LEFT_UP)
++				return true;
++		}
++		return IGUIElement::OnEvent(event);
++	}
++};
++void Game::CreateSideView() {
++	sideView = new SideView(env, imgCard);
++}
++void Game::TurnShownCard() {
++	if(const auto other = gDataManager->GetOtherSide(showingcard))
++		ShowCardInfo(other);
++}
++void Game::DrawSideView(const Rect& r, const Rect& clip) {
++	const auto other = gDataManager->GetOtherSide(showingcard);
++	if(!other)
++		return;
++	const bool over = r.isPointInside(vexui::ButtonFace::mouse);
++	driver->draw2DRectangle(Color(over ? 0xffffe7a3 : 0xffe0b95f), Rect(r.UpperLeftCorner.X - 3, r.UpperLeftCorner.Y - 3, r.LowerRightCorner.X + 3, r.LowerRightCorner.Y + 3), &clip);
++	if(auto* t = imageManager.GetTextureCard(other, imgType::ART))
++		imageManager.draw2DImageFilterScaled(t, r, Rect(irr::core::vector2di(0, 0), irr::core::dimension2di(t->getOriginalSize())), &clip, nullptr, true);
++	const int s = r.getWidth() * 30 / 100;
++	const Rect icon(r.UpperLeftCorner.X - 2, r.UpperLeftCorner.Y - 2, r.UpperLeftCorner.X + s, r.UpperLeftCorner.Y + s);
++	driver->draw2DRectangle(Color(0xe0101820), icon, &clip);
++	if(vexui::ButtonFace::draw_icon) vexui::ButtonFace::draw_icon(0xE914, icon, clip);
++}
++//the choice of a Normal Summon: "Normal Summon" alone does not say which side; the other button does
++void Game::NameSides() {
++	uint32_t other = 0;
++	static constexpr epro::wstringview KEY = L"Summon this side: ";
++	for(const auto& o : dField.select_options)
++		if((o & 0xfffff) == 14 && gDataManager->GetOtherSide(static_cast<uint32_t>(o >> 20)))
++			other = gDataManager->GetOtherSide(static_cast<uint32_t>(o >> 20));
++	if(!other)
++		return;
++	for(int i = 0; i < 5 && i < static_cast<int>(dField.select_options.size()); ++i)
++		if(dField.select_options[i] == 1)
++			btnOption[i]->setText(epro::format(L"{}{}", KEY, gDataManager->GetName(other)).data());
++}
++
 +}
 diff --git a/gframe/bilelyugi_spread.cpp b/gframe/bilelyugi_spread.cpp
 new file mode 100644
-index 0000000..ac94959
+index 0000000..d56bbc6
 --- /dev/null
 +++ b/gframe/bilelyugi_spread.cpp
 @@ -0,0 +1,293 @@
@@ -1468,11 +1840,11 @@ index 0000000..ac94959
 +	const float dt = std::min(60u, now - spread.last) / 16.7f;
 +	spread.last = now;
 +	const auto To = [dt](float& a, float b, float speed) { a += (b - a) * (1.f - std::pow(1.f - speed, dt)); if(std::abs(a - b) < 0.0005f) a = b; };
-+	To(spread.uu, spread.u, 0.22f); To(spread.zz, spread.zoom, 0.2f); To(spread.open, 1.f, 0.085f);
++	To(spread.uu, spread.u, 0.11f); To(spread.zz, spread.zoom, 0.12f); To(spread.open, 1.f, 0.045f); //v16 [Bilel]: slower, so that the eye can follow the cards
 +	const auto v = GetSpreadView();
 +	const int focus = SpreadFocus(), n = static_cast<int>(spread.cards.size());
 +	for(int i = 0; i < n; ++i)
-+		To(spread.lift[i], spread.cards[i]->is_selected ? 1.f : (i == focus && spread.inside) ? 0.55f : 0.f, 0.28f);
++		To(spread.lift[i], spread.cards[i]->is_selected ? 1.f : (i == focus && spread.inside) ? 0.55f : 0.f, 0.17f);
 +	driver->draw2DRectangle(Color(0xb8080612), v.field);
 +	auto* cover = imageManager.tCover[1];
 +	const Rect src(Pos(0, 0), irr::core::dimension2di(cover->getOriginalSize()));
@@ -1573,10 +1945,10 @@ index 0000000..ac94959
 +}
 diff --git a/gframe/bilelyugi_ui.cpp b/gframe/bilelyugi_ui.cpp
 new file mode 100644
-index 0000000..4a4c7b4
+index 0000000..0d0829e
 --- /dev/null
 +++ b/gframe/bilelyugi_ui.cpp
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,231 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): coloured duel windows, see bilelyugi_ui.h
 +#include "bilelyugi_ui.h"
 +#include <cwctype>
@@ -1607,7 +1979,7 @@ index 0000000..4a4c7b4
 +	{ 0xff114a44, 0xff23877a, 0xff7fd6c6, 0xf8102f2d, 0xf8091817 }, //Pyramid Phase
 +};
 +//by symbol, U+E900 first
-+constexpr u32 ACTIONS[] = { 0xffa87a12, 0xff2563a8, 0xffb4601c, 0xff14807a, 0xffab2f33, 0xff2f8444, 0xffa87a12, 0xff4a5568, 0xff4a5568, 0xff2f8444, 0xff6e2f2c, 0xff9a7434, 0xff2f8444, 0xff4a5568, 0xffa23a6a };
++constexpr u32 ACTIONS[] = { 0xffa87a12, 0xff2563a8, 0xffb4601c, 0xff14807a, 0xffab2f33, 0xff2f8444, 0xffa87a12, 0xff4a5568, 0xff4a5568, 0xff2f8444, 0xff6e2f2c, 0xff9a7434, 0xff2f8444, 0xff4a5568, 0xffa23a6a, 0xff7a3f9a, 0xff2f8444, 0xffa87a12, 0xff2563a8, 0xff14807a, 0xff4a7a8a };
 +constexpr u32 FACE1 = 0xff343a47, FACE2 = 0xff242933, EDGE = 0xff4d5667, GOLD = 0xffe0b95f;
 +SColor Mix(SColor c, u32 with, float d) { return c.getInterpolated(SColor(with), 1.0f - d); }
 +//our own symbols are the characters U+E900 to U+E91F (font fonts/bilelyugi-symbols.ttf, pictures textures/bilelyugi/icon_*.png)
@@ -1670,7 +2042,7 @@ index 0000000..4a4c7b4
 +		return THEME_PYRAMID;
 +	if(StartsWith(t, L"Vex step"))
 +		return THEME_VEXSTEP;
-+	if(StartsWith(t, L"Vex") || StartsWith(t, L"Your opponent plays a Vex-Play") || StartsWith(t, L"Manifest") || StartsWith(t, L"Change Position") || StartsWith(t, L"Swap Zones"))
++	if(StartsWith(t, L"Vex") || StartsWith(t, L"Your opponent plays a Vex-Play") || StartsWith(t, L"Manifest") || StartsWith(t, L"Change Position") || StartsWith(t, L"Swap") || StartsWith(t, L"Seal:") || StartsWith(t, L"Unseal:") || StartsWith(t, L"Awaken:"))
 +		return THEME_VEX;
 +	return THEME_PLAIN;
 +}
@@ -1734,7 +2106,13 @@ index 0000000..4a4c7b4
 +	if(win.getHeight() < title_height) //the window is still opening
 +		return;
 +	if(vex && tall && ButtonFace::draw_icon) { //both corners of the title carry the Vex symbol: it is not a card window
-+		const s32 size = std::min(bar.getHeight() - 14, 34), y0 = bar.getCenter().Y - size / 2;
++		s32 size = std::min(bar.getHeight() - 14, 34), y0 = bar.getCenter().Y - size / 2;
++		for(const auto& l : WrapText(fonts.small_font, what, bar.getWidth() - 20)) {
++			if(static_cast<s32>(fonts.small_font->getDimension(l.data()).Width) + 2 * (size + 14) > bar.getWidth()) { //v16: a long sentence: the symbols are smaller and stay beside the title, never under the words
++				size = std::min<s32>(size, static_cast<s32>(fonts.big_font->getDimension(L"Ag").Height));
++				y0 = bar.UpperLeftCorner.Y + 5;
++			}
++		}
 +		ButtonFace::draw_icon(0xE905, Rect(bar.UpperLeftCorner.X + 9, y0, bar.UpperLeftCorner.X + 9 + size, y0 + size), clip);
 +		ButtonFace::draw_icon(0xE905, Rect(bar.LowerRightCorner.X - 9 - size, y0, bar.LowerRightCorner.X - 9, y0 + size), clip);
 +	}
@@ -1893,10 +2271,10 @@ index 0000000..105b69d
 +#endif
 diff --git a/gframe/bilelyugi_view.cpp b/gframe/bilelyugi_view.cpp
 new file mode 100644
-index 0000000..4af68fd
+index 0000000..1afc0b3
 --- /dev/null
 +++ b/gframe/bilelyugi_view.cpp
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,491 @@
 +//BILEL&&YUGI (CLAUDE-LEAD, chat 5_Lead): THE BOARD VIEW. One place for everything that depends on the camera.
 +//
 +//THE SCREEN IS CUT IN FIXED PARTS (see Tray and FieldRect), like a window looking at the board:
@@ -1931,8 +2309,11 @@ index 0000000..4af68fd
 +constexpr float HAND_DEPTH = 7.6f;     //distance camera - hand cards
 +
 +//---------------------------------------------------------------- camera maths
++//v16: the angle can be chosen (0 = from above, FIELD_ANGLE = the angle of the original game); the distance changes a little between the two
 +static V3 CameraOffset(float zoom) {
-+	return gGameConfig->topdown_view ? V3(0.f, 0.f, FIELD_Z * 1.4f * zoom) : V3(0.f, FIELD_Y * zoom, FIELD_Z * zoom);
++	const float t = mainGame && mainGame->field_tilt >= 0.f ? mainGame->field_tilt : FIELD_ANGLE;
++	const float dist = 10.92f + (11.173f - 10.92f) * std::min(1.f, t / FIELD_ANGLE);
++	return { 0.f, dist * std::sin(t) * zoom, dist * std::cos(t) * zoom };
 +}
 +struct CameraAxes { V3 fwd, right, up; float width, height, shift; };
 +static CameraAxes Axes(const irr::core::dimension2du& win) {
@@ -2002,9 +2383,11 @@ index 0000000..4af68fd
 +	const auto win = window_size;
 +	if(win.Width < 100 || win.Height < 100)
 +		return;
-+	const uint32_t key = win.Width * 7919u + win.Height * 31u + (gGameConfig->topdown_view ? 3u : 0u) + (gGameConfig->keep_aspect_ratio ? 1u : 0u) + (ChatLine() ? 1000003u : 0u) + (gGameConfig->alternative_phase_layout ? 2000003u : 0u);
++	const uint32_t key = win.Width * 7919u + win.Height * 31u + static_cast<uint32_t>(field_tilt * 20000.f) * 101u + (gGameConfig->keep_aspect_ratio ? 1u : 0u) + (ChatLine() ? 1000003u : 0u) + (gGameConfig->alternative_phase_layout ? 2000003u : 0u);
 +	if(key == view_key)
 +		return;
++	const bool turning = view_key && field_tilt != view_tilt; //only the angle changes: the zoom of the player stays
++	view_tilt = field_tilt;
 +	view_key = key;
 +	const auto r = ViewRect();
 +	const float px = r.getCenter().X, top = r.UpperLeftCorner.Y + 5.f, bottom = r.LowerRightCorner.Y - 5.f;
@@ -2012,26 +2395,50 @@ index 0000000..4af68fd
 +	const auto CenterX = [&](float zoom) { return BOARD_CX - FIELD_X - Unproject(px, (top + bottom) / 2.f, zoom, win).X; };
 +	//"All": the smallest distance that shows the whole board, side piles and pyramid icons included
 +	float lo = 0.3f, hi = 5.f;
-+	for(int i = 0; i < 40; ++i) {
-+		const float mid = (lo + hi) * 0.5f, cy = SolveCy(mid, -BOARD_HALF, top, px, win), cx = CenterX(mid);
++	const auto MiddleCy = [&](float zoom) { //v16: the same space above and below the board, at every angle
++		float a = -20.f, b = 20.f;
++		for(int i = 0; i < 30; ++i) {
++			const float mid = (a + b) * 0.5f;
++			const float above = Project(0.f, -BOARD_HALF - mid, zoom, win).Y - top, below = bottom - Project(0.f, BOARD_HALF - mid, zoom, win).Y;
++			(above > below ? a : b) = mid;
++		}
++		return (a + b) / 2.f;
++	};
++	for(int i = 0; i < 30; ++i) {
++		const float mid = (lo + hi) * 0.5f, cy = MiddleCy(mid), cx = CenterX(mid);
 +		bool fits = Project(0.f, BOARD_HALF - cy, mid, win).Y <= bottom;
-+		for(const auto& row : { V3(-0.9f, 8.8f, 1.3f), V3(0.1f, 8.8f, 3.2f), V3(0.1f, 7.8f, 3.9f) }) { //left end, right end, row
++		for(const auto& row : { V3(-0.9f, 8.8f, 1.3f), V3(0.1f, 8.8f, 3.2f), V3(0.1f, 7.8f, 3.9f), V3(0.9f, 8.3f, 5.5f) }) { //left end, right end, row
 +			const float x1 = Project(row.X - FIELD_X - cx, row.Z - cy, mid, win).X, x2 = Project(row.Y - FIELD_X - cx, row.Z - cy, mid, win).X;
 +			fits = fits && std::min(x1, x2) >= left && std::max(x1, x2) <= right;
 +		}
 +		(fits ? hi : lo) = mid;
 +	}
 +	view_zoom[0] = hi;
-+	{ //centred when the width decides the zoom
-+		const float a = SolveCy(hi, -BOARD_HALF, top, px, win), b = SolveCy(hi, BOARD_HALF, bottom, px, win);
-+		view_cy[0] = (a + b) / 2.f;
-+	}
++	view_cy[0] = MiddleCy(hi);
 +	view_zoom[1] = view_zoom[2] = hi * 0.64f;
 +	view_cy[1] = SolveCy(view_zoom[1], BOARD_HALF, bottom, px, win);
 +	view_cy[2] = SolveCy(view_zoom[2], -BOARD_HALF, top, px, win);
 +	for(int i = 0; i < 3; ++i)
 +		view_cx[i] = CenterX(view_zoom[i]);
-+	SetFieldViewPreset(view_idx < 0 ? 0 : view_idx, true);
++	if(turning && view_idx < 0)
++		SetFieldView(field_zoom_goal, field_cx_goal, field_cy_goal);
++	else
++		SetFieldViewPreset(view_idx < 0 ? 0 : view_idx, true);
++}
++int Game::ViewAngle() const {
++	return current_topdown ? 0 : gGameConfig->view_angle;
++}
++//0 = from above ... 65 = nearly from the chair of the player. 0 is the setting "Topdown field view"
++void Game::SetViewAngle(int degrees) {
++	degrees = std::min(std::max(degrees, 0), 60);
++	const bool top = degrees == 0;
++	if(top != current_topdown) {
++		current_topdown = top;
++		for(auto* box : { gSettings.chkTopdown, tabSettings.chkTopdown })
++			if(box) box->setChecked(top);
++	}
++	if(!top)
++		gGameConfig->view_angle = degrees;
 +}
 +void Game::SetFieldView(float zoom, float cx, float cy) {
 +	const auto win = window_size;
@@ -2077,6 +2484,16 @@ index 0000000..4af68fd
 +}
 +//once per frame, before anything is drawn; true = the camera moved
 +bool Game::StepFieldView(uint32_t ms) {
++	field_tilt_goal = gGameConfig->topdown_view ? 0.f : gGameConfig->view_angle * irr::core::PI / 180.f;
++	if(field_tilt < 0.f) {
++		field_tilt = field_tilt_goal;
++		view_moved = true;
++	} else if(field_tilt != field_tilt_goal) {
++		field_tilt += (field_tilt_goal - field_tilt) * (1.f - std::exp(-static_cast<float>(std::min<uint32_t>(ms, 100)) / 110.f));
++		if(std::abs(field_tilt_goal - field_tilt) < 0.002f)
++			field_tilt = field_tilt_goal;
++		view_moved = true;
++	}
 +	const bool moving = view_moved || field_zoom != field_zoom_goal || field_cx != field_cx_goal || field_cy != field_cy_goal;
 +	view_moved = false;
 +	if(!moving)
@@ -2284,8 +2701,8 @@ index 0000000..4af68fd
 +	};
 +	struct Slot { std::initializer_list<irr::gui::IGUIButton*> buttons; float x, y; };
 +	const float mid = 0.42f;
-+	const Slot three[] = { { { btnDP, btnPP, btnSP, btnShuffle }, 1.72f, 0.f }, { { btnM1, btnBP, btnM2, btnRP }, BOARD_CX, mid }, { { btnEP }, 6.18f, 0.f } };
-+	const Slot six[] = { { { btnDP, btnShuffle }, 1.55f, mid }, { { btnPP, btnSP }, 2.45f, mid }, { { btnM1 }, 3.35f, mid }, { { btnBP }, 4.25f, mid }, { { btnM2, btnRP }, 5.15f, mid }, { { btnEP }, 6.25f, mid } };
++	const Slot three[] = { { { btnDP, btnPP, btnSP, btnShuffle }, 1.72f, 0.f }, { { btnM1, btnBP, btnM2 }, BOARD_CX, mid }, { { btnEP }, 6.18f, 0.f } };
++	const Slot six[] = { { { btnDP, btnShuffle }, 1.55f, mid }, { { btnPP, btnSP }, 2.45f, mid }, { { btnM1 }, 3.35f, mid }, { { btnBP }, 4.25f, mid }, { { btnM2 }, 5.15f, mid }, { { btnEP }, 6.25f, mid } };
 +	const Slot* slots = emz ? three : six;
 +	const int count = emz ? 3 : 6;
 +	bool in_view = true;
@@ -2300,6 +2717,17 @@ index 0000000..4af68fd
 +		const auto c = at(slots[i].x, slots[i].y);
 +		for(auto* b : slots[i].buttons)
 +			in_view ? put(b, static_cast<int>(c.X), static_cast<int>(c.Y)) : put(b, field.getCenter().X - bar / 2 + w / 2 + i * (w + gap), bar_y);
++	}
++	//v16: the Reload button. While you can choose it: just before "End Phase", in the order of the turn. In the Reload Phase: the place of the current phase
++	{
++		const auto e = btnEP->getRelativePosition().getCenter() + field.UpperLeftCorner, m = btnM1->getRelativePosition().getCenter() + field.UpperLeftCorner;
++		if(!btnRP->isEnabled())
++			put(btnRP, m.X, m.Y);
++		else if(in_view && emz) {
++			put(btnRP, e.X, e.Y - h / 2 - 2);
++			put(btnEP, e.X, e.Y + h / 2 + 2);
++		} else
++			put(btnRP, e.X, e.Y - h - 4);
 +	}
 +}
 +//---------------------------------------------------------------- the frame around the field, and the hands
@@ -2353,10 +2781,10 @@ index 25b69f7..474d30e 100644
  	CHECK_AND_SET(QUERY_COVER, cover);
  	if(query.flag & QUERY_CODE)
 diff --git a/gframe/client_card.h b/gframe/client_card.h
-index 3472ef3..4e1cb7c 100644
+index 3472ef3..a541678 100644
 --- a/gframe/client_card.h
 +++ b/gframe/client_card.h
-@@ -20,6 +20,7 @@ public:
+@@ -20,9 +20,13 @@ public:
  	irr::core::vector3df dPos;
  	irr::core::vector3df dRot;
  	irr::core::recti hand_collision;
@@ -2364,7 +2792,13 @@ index 3472ef3..4e1cb7c 100644
  	irr::f32 curAlpha = 255;
  	irr::f32 dAlpha;
  	int32_t aniFrame;
-@@ -35,9 +36,16 @@ public:
++	float fly_arc{ 0.f }; //BILEL&&YUGI v16: height of the curve of a smooth flight (0 = the straight, even move of the original game)
++	float fly_total{ 0.f };
++	irr::core::vector3df fly_from, fly_to;
+ 	bool is_moving;
+ 	bool refresh_on_stop;
+ 	bool is_fading;
+@@ -35,9 +39,16 @@ public:
  	bool is_highlighting;
  	bool is_reversed;
  	bool is_public;
@@ -2384,7 +2818,7 @@ index 3472ef3..4e1cb7c 100644
  	uint32_t chain_code;
  	uint32_t alias;
 diff --git a/gframe/client_field.cpp b/gframe/client_field.cpp
-index 9fb0908..a3c4cea 100644
+index 9fb0908..b4c413d 100644
 --- a/gframe/client_field.cpp
 +++ b/gframe/client_field.cpp
 @@ -51,6 +51,7 @@ ClientField::ClientField() {
@@ -2458,7 +2892,15 @@ index 9fb0908..a3c4cea 100644
  		mainGame->btnCardDisplay[i]->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 55, static_cast<irr::s32>(startpos + 120 + i * 125), 225));
  		mainGame->btnCardDisplay[i]->setPressed(false);
  		mainGame->btnCardDisplay[i]->setVisible(true);
-@@ -607,7 +617,7 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+@@ -559,6 +569,7 @@ void ClientField::ShowLocationCard() {
+ 			else
+ 				curstring->setBackgroundColor(skin::DUELFIELD_CARD_SELF_WINDOW_BACKGROUND_VAL);
+ 		}
++		mainGame->LabelNeutral(curcard, curstring);
+ 		curstring->setVisible(true);
+ 		curstring->setRelativePosition(mainGame->Scale<irr::s32>(static_cast<irr::s32>(startpos + i * 125), 30, static_cast<irr::s32>(startpos + 120 + i * 125), 50));
+ 	}
+@@ -607,7 +618,7 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
  		mainGame->btnOptionOK->setVisible(false);
  		for(size_t i = 0; i < 5; i++)
  			mainGame->btnOption[i]->setVisible(i < count);
@@ -2467,7 +2909,7 @@ index 9fb0908..a3c4cea 100644
  		int oldheight = pos.LowerRightCorner.Y - pos.UpperLeftCorner.Y;
  		pos.UpperLeftCorner.Y = pos.UpperLeftCorner.Y + (oldheight - newheight) / 2;
  		pos.LowerRightCorner.Y = pos.UpperLeftCorner.Y + newheight;
-@@ -620,10 +630,20 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
+@@ -620,10 +631,21 @@ void ClientField::ShowSelectOption(uint64_t select_hint, bool should_lock) {
  		mainGame->btnOptionOK->setVisible(true);
  		for(int i = 0; i < 5; i++)
  			mainGame->btnOption[i]->setVisible(false);
@@ -2476,6 +2918,7 @@ index 9fb0908..a3c4cea 100644
  		mainGame->wOptions->setRelativePosition(pos);
  	}
 -	mainGame->wOptions->setText(gDataManager->GetDesc(select_hint ? select_hint : 555, mainGame->dInfo.compat_mode).data());
++	mainGame->NameSides(); //BILEL&&YUGI v16
 +	mainGame->wOptions->setText(mainGame->NameCard(std::wstring{ gDataManager->GetDesc(select_hint ? select_hint : 555, mainGame->dInfo.compat_mode) }).data()); //v15: the title names the card
 +	{ //BILEL&&YUGI: title in two parts, colour by the kind of window
 +		const std::wstring title{ mainGame->wOptions->getText() };
@@ -2490,7 +2933,7 @@ index 9fb0908..a3c4cea 100644
  	mainGame->PopupElement(mainGame->wOptions);
  }
  void ClientField::ReplaySwap() {
-@@ -665,6 +685,16 @@ void ClientField::ReplaySwap() {
+@@ -665,6 +687,16 @@ void ClientField::ReplaySwap() {
  	std::swap(mainGame->dInfo.strLP[0], mainGame->dInfo.strLP[1]);
  	std::swap(mainGame->dInfo.current_player[0], mainGame->dInfo.current_player[1]);
  	std::swap(player_desc_hints[0], player_desc_hints[1]);
@@ -2507,7 +2950,7 @@ index 9fb0908..a3c4cea 100644
  	for(auto& chit : chains) {
  		chit.controler = 1 - chit.controler;
  		chit.UpdateDrawCoordinates();
-@@ -701,8 +731,8 @@ void ClientField::RefreshAllCards() {
+@@ -701,8 +733,8 @@ void ClientField::RefreshAllCards() {
  }
  void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, uint32_t sequence, irr::core::vector3df* t) {
  	if ((location & (~LOCATION_OVERLAY)) == LOCATION_HAND) {
@@ -2518,7 +2961,7 @@ index 9fb0908..a3c4cea 100644
  		t->Z = 0.03f;
  		return;
  	}
-@@ -751,39 +781,6 @@ void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, u
+@@ -751,39 +783,6 @@ void ClientField::GetChainDrawCoordinates(uint8_t controler, uint8_t location, u
  	t->X = (loc[0].Pos.X + loc[1].Pos.X) / 2;
  	t->Y = (loc[0].Pos.Y + loc[2].Pos.Y) / 2;
  }
@@ -2558,7 +3001,7 @@ index 9fb0908..a3c4cea 100644
  //BILEL&&YUGI Stage B: recompute the coordinates of the hand cards only (the board view moved)
  void ClientField::RefreshHands() {
  	for(const auto& _hand : hand) {
-@@ -798,9 +795,7 @@ void ClientField::RefreshHands() {
+@@ -798,9 +797,7 @@ void ClientField::RefreshHands() {
  	}
  }
  void ClientField::RefreshHandHitboxes() {
@@ -2569,7 +3012,19 @@ index 9fb0908..a3c4cea 100644
  }
  void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df* t, irr::core::vector3df* r, bool setTrans) {
  	const int three_columns = mainGame->dInfo.HasFieldFlag(DUEL_3_COLUMNS_FIELD);
-@@ -887,72 +882,23 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+@@ -809,8 +806,9 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
+ 	static const irr::core::vector3df oppoATK{ 0.0f, 0.0f, irr::core::PI };
+ 	static const irr::core::vector3df oppoDEF{ 0.0f, 0.0f, irr::core::HALF_PI };
+ 	static const irr::core::vector3df facedown{ 0.0f, irr::core::PI, 0.0f };
+-	static const irr::core::vector3df handfaceup{ -FIELD_ANGLE, 0.0f, 0.0f };
+-	static const irr::core::vector3df handfacedown{ FIELD_ANGLE, irr::core::PI, 0.0f };
++	const float tilt = mainGame->field_tilt >= 0.f ? mainGame->field_tilt : FIELD_ANGLE; //BILEL&&YUGI v16: the hands always face the camera
++	const irr::core::vector3df handfaceup{ -tilt, 0.0f, 0.0f };
++	const irr::core::vector3df handfacedown{ tilt, irr::core::PI, 0.0f };
+ 	auto GetMiddleX = [](const Materials::QuadVertex pos)->float {
+ 		return (pos[0].Pos.X + pos[1].Pos.X) / 2.0f;
+ 	};
+@@ -887,115 +885,42 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
  		}
  		//BILEL&&YUGI: a Pyramid card (hidden banished card) lives in the py zone, so it flies there from the Main Deck and leaves from there
  		if(location == LOCATION_REMOVED && pcard->IsPyramidHidden() && controler <= 1) {
@@ -2640,23 +3095,20 @@ index 9fb0908..a3c4cea 100644
 -		SetYCoord();
 -		t->Z = zoff1 + zoff2;
 -		SetHoverState();
-+		//BILEL&&YUGI: a hand card has its own place on the SCREEN (its tray), whatever the camera does; the mouse area is that place (not the enlarged card)
-+		float px, py, height;
-+		mainGame->HandSlot(controler, sequence, hand[controler].size(), false, px, py, height);
-+		const float half = height * 0.35f;
-+		pcard->hand_collision = irr::core::recti(static_cast<irr::s32>(px - half), static_cast<irr::s32>(py - height / 2), static_cast<irr::s32>(px + half), static_cast<irr::s32>(py + height / 2));
-+		if(pcard->is_hovered)
-+			mainGame->HandSlot(controler, sequence, hand[controler].size(), true, px, py, height);
-+		*t = mainGame->ScreenToHandPlane(px, py);
-+		if(setTrans || pcard->hand_px <= 0.f || !pcard->is_moving)
-+			pcard->hand_px = height;
- 		if(gGameConfig->topdown_view) {
- 			if(controler == 0)
- 				*r = selfATK;
-@@ -967,32 +913,11 @@ void ClientField::GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df
- 		} else if(!gGameConfig->topdown_view)
- 			*r = handfaceup;
- 	}
+-		if(gGameConfig->topdown_view) {
+-			if(controler == 0)
+-				*r = selfATK;
+-			else
+-				*r = oppoATK;
+-		}
+-		if(!ShouldCardShow()) {
+-			if(gGameConfig->topdown_view)
+-				*r += facedown;
+-			else
+-				*r = handfacedown;
+-		} else if(!gGameConfig->topdown_view)
+-			*r = handfaceup;
+-	}
 -	//BILEL&&YUGI Stage B: a hand card is fixed to the camera (it keeps its place on the screen when the camera moves) and its size follows the zoom (HandScale)
 -	if(pcard->location == LOCATION_HAND) {
 -		const auto c = getPosition();
@@ -2675,7 +3127,18 @@ index 9fb0908..a3c4cea 100644
 -			const float shift = (pcard->controler == 0) ? std::max(grow, 0.0f) : (-std::max(grow, 0.0f) + mainGame->HandPeek() * 2.6f);
 -			*t += sup * (shift * ds);
 -		}
--	}
++		//BILEL&&YUGI: a hand card has its own place on the SCREEN (its tray), whatever the camera does; the mouse area is that place (not the enlarged card)
++		float px, py, height;
++		mainGame->HandSlot(controler, sequence, hand[controler].size(), false, px, py, height);
++		const float half = height * 0.35f;
++		pcard->hand_collision = irr::core::recti(static_cast<irr::s32>(px - half), static_cast<irr::s32>(py - height / 2), static_cast<irr::s32>(px + half), static_cast<irr::s32>(py + height / 2));
++		if(pcard->is_hovered)
++			mainGame->HandSlot(controler, sequence, hand[controler].size(), true, px, py, height);
++		*t = mainGame->ScreenToHandPlane(px, py);
++		if(setTrans || pcard->hand_px <= 0.f || !pcard->is_moving)
++			pcard->hand_px = height;
++		*r = ShouldCardShow() ? handfaceup : handfacedown;
+ 	}
  	if(setTrans) {
  		pcard->mTransform.setTranslation(*t);
  		pcard->mTransform.setRotationRadians(*r);
@@ -2686,12 +3149,32 @@ index 9fb0908..a3c4cea 100644
 +			mainGame->ScaleHandCard(pcard->mTransform, pcard->hand_px);
  	}
  }
++void ClientField::FlyCard(ClientCard* pcard, float frame, float arc) {
++	MoveCard(pcard, frame);
++	irr::core::vector3df rot;
++	pcard->fly_from = pcard->curPos;
++	GetCardDrawCoordinates(pcard, &pcard->fly_to, &rot);
++	pcard->fly_total = frame * 1000.0f / 60.0f;
++	pcard->fly_arc = arc;
++}
  void ClientField::MoveCard(ClientCard* pcard, float frame) {
++	pcard->fly_total = 0.f;
+ 	float milliseconds = frame * 1000.0f / 60.0f;
+ 	irr::core::vector3df trans = pcard->curPos;
+ 	irr::core::vector3df rot = pcard->curRot;
 diff --git a/gframe/client_field.h b/gframe/client_field.h
-index 6ef9e42..d934251 100644
+index 6ef9e42..37221be 100644
 --- a/gframe/client_field.h
 +++ b/gframe/client_field.h
-@@ -158,9 +158,6 @@ public:
+@@ -117,6 +117,7 @@ public:
+ 	void GetChainDrawCoordinates(uint8_t controler, uint8_t location, uint32_t sequence, irr::core::vector3df* t);
+ 	void GetCardDrawCoordinates(ClientCard* pcard, irr::core::vector3df* t, irr::core::vector3df* r, bool setTrans = false);
+ 	void MoveCard(ClientCard* pcard, float frame);
++	void FlyCard(ClientCard* pcard, float frame, float arc); //BILEL&&YUGI v16: a smooth flight
+ 	void FadeCard(ClientCard* pcard, float alpha, float frame);
+ 	bool ShowSelectSum();
+ 	bool CheckSelectSum();
+@@ -158,9 +159,6 @@ public:
  	void SendRPSResult(uint8_t i);
  };
  
@@ -2702,7 +3185,7 @@ index 6ef9e42..d934251 100644
  
  //special cards
 diff --git a/gframe/common.h b/gframe/common.h
-index c29f55b..5d05397 100644
+index c29f55b..bb63074 100644
 --- a/gframe/common.h
 +++ b/gframe/common.h
 @@ -75,6 +75,7 @@
@@ -2713,13 +3196,15 @@ index c29f55b..5d05397 100644
  
  //Attributes
  #define ATTRIBUTE_EARTH  0x01
-@@ -391,7 +392,17 @@
+@@ -391,7 +392,20 @@
  #define PHASE_BATTLE        0x80
  #define PHASE_MAIN2         0x100
  #define PHASE_END           0x200
 +#define HINT_PYRAMID 230 //BILEL&&YUGI: places of the Pyramid cards
 +#define HINT_LOG 232 //BILEL&&YUGI: one line of the duel log (player = who did it)
 +#define HINT_SIDE 234 //BILEL&&YUGI v14: number of cards in a Side Deck
++#define HINT_MARK 236 //BILEL&&YUGI v16: a Spell/Trap zone: 0 nothing, 1 awake, 2 sealed
++#define HINT_NEUTRAL 237 //BILEL&&YUGI v16: the Neutral pile
 +#define HINT_SIDE_CARD 235 //BILEL&&YUGI v14: one of my own Side Deck cards
 +#define HINT_VEXTURN 233 //BILEL&&YUGI: a Vex window of the OTHER player is open; text = why
 +#define HINT_BANNER 231 //BILEL&&YUGI: big announcement for one player
@@ -2727,6 +3212,7 @@ index c29f55b..5d05397 100644
 +#define PHASE_RELOAD        0x800 //BILEL&&YUGI v14
 +#define LOCATION_SIDE       0x800 //BILEL&&YUGI v14: only to give the Side Deck to the engine at the start
 +#define SETCODE_EXTRA_ST    0xb06 //BILEL&&YUGI v16: a Spell/Trap that lives in the Extra Deck
++#define MAX_EXTRA_DECK      25    //BILEL&&YUGI v16
 +#define MAX_BIG_DECK        120   //BILEL&&YUGI v14: Main Deck and Side Deck
  
  //Options
@@ -2745,10 +3231,34 @@ index 16b69d4..7e08611 100644
  	if(((flag & QUERY_IS_PUBLIC) && is_public) || ((flag & QUERY_POSITION) && (position & POS_FACEUP)))
  		return true;
 diff --git a/gframe/data_manager.cpp b/gframe/data_manager.cpp
-index 9407164..bbf4443 100644
+index 9407164..805fb4a 100644
 --- a/gframe/data_manager.cpp
 +++ b/gframe/data_manager.cpp
-@@ -567,7 +567,7 @@ inline bool check_either_skills(uint32_t type1, uint32_t type2) {
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include "data_manager.h"
+ #include <IReadFile.h>
+ #include <sqlite3.h>
+@@ -374,6 +375,18 @@ epro::wstringview DataManager::GetUppercaseText(uint32_t code) const {
+ 		return unknown_string;
+ 	return csit->second.GetStrings().uppercase_text;
+ }
++uint32_t DataManager::GetOtherSide(uint32_t code) const {
++	const auto* data = GetCardData(code);
++	if(!data || std::find(data->setcodes.begin(), data->setcodes.end(), 0xb09) == data->setcodes.end())
++		return 0;
++	uint32_t other = 0;
++	for(const auto c : GetDesc((static_cast<uint64_t>(code) << 20) | 15, false)) {
++		if(c < L'0' || c > L'9')
++			return 0;
++		other = other * 10 + (c - L'0');
++	}
++	return GetCardData(other) ? other : 0;
++}
+ epro::wstringview DataManager::GetDesc(uint64_t strCode, bool compat) const {
+ 	uint32_t code = 0;
+ 	uint32_t stringid = 0;
+@@ -567,7 +580,7 @@ inline bool check_either_skills(uint32_t type1, uint32_t type2) {
  }
  static constexpr uint32_t monster_spell_trap = TYPE_MONSTER | TYPE_SPELL | TYPE_TRAP;
  static constexpr uint32_t not_monster_spell_trap = ~monster_spell_trap;
@@ -2758,7 +3268,7 @@ index 9407164..bbf4443 100644
  inline bool check_codes(const CardDataC* p1, const CardDataC* p2) {
  	if(p1->alias == p2->code)
 diff --git a/gframe/data_manager.h b/gframe/data_manager.h
-index cd1263b..5742d9b 100644
+index cd1263b..b842ed5 100644
 --- a/gframe/data_manager.h
 +++ b/gframe/data_manager.h
 @@ -89,6 +89,13 @@ struct CardDataC {
@@ -2775,11 +3285,152 @@ index cd1263b..5742d9b 100644
  	bool isRitualMonster() const {
  		return (type & (TYPE_MONSTER | TYPE_RITUAL)) == (TYPE_MONSTER | TYPE_RITUAL);
  	}
+@@ -145,6 +152,7 @@ public:
+ 	epro::wstringview GetUppercaseName(uint32_t code) const;
+ 	epro::wstringview GetUppercaseText(uint32_t code) const;
+ 	epro::wstringview GetDesc(uint64_t strCode, bool compat) const;
++	uint32_t GetOtherSide(uint32_t code) const; //BILEL&&YUGI v16: double-sided card (family 0xb09): the number of the other side (text 16 of the card), 0 = an ordinary card
+ 	inline epro::wstringview GetSysString(uint32_t code)  const {
+ 		return _sysStrings.GetLocale(code);
+ 	}
 diff --git a/gframe/deck_con.cpp b/gframe/deck_con.cpp
-index 86296d5..8978da4 100644
+index 86296d5..61c1794 100644
 --- a/gframe/deck_con.cpp
 +++ b/gframe/deck_con.cpp
-@@ -1535,10 +1535,12 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
+@@ -628,6 +628,8 @@ bool DeckBuilder::OnEvent(const irr::SEvent& event) {
+ 				break;
+ 			if(mainGame->wCategories->isVisible() || mainGame->wQuery->isVisible())
+ 				break;
++			if(DeckTitleClick())
++				return true;
+ 			if(hovered_pos == 0 || hovered_seq == -1)
+ 				break;
+ 			click_pos = hovered_pos;
+@@ -934,71 +936,22 @@ void DeckBuilder::GetHoveredCard() {
+ 			return;
+ 		}
+ 
+-		if(x < 314 || x > 794)
+-			return;
+-
+-		if(y >= 164 && y <= 435) {
+-			constexpr auto DECK_LIST_VERTICAL_SPACING = 4;
+-			hovered_pos = 1;
+-			int pile_size = static_cast<int>(current_deck.main.size());
+-			if(pile_size == 0)
++		//v16: the same places as on the screen
++		LayoutDecks();
++		for(int d = 1; d < 4; ++d) {
++			if(!body[d].isPointInside(relative_mouse_pos))
++				continue;
++			hovered_pos = d;
++			for(auto it = places[d].rbegin(); it != places[d].rend(); ++it) { //the card on top first
++				if(!it->rect.isPointInside(relative_mouse_pos))
++					continue;
++				hovered_seq = it->seq;
++				hovered_code = it->card->code;
++				is_lastcard = it == places[d].rbegin() && x > it->rect.getCenter().X;
+ 				return;
+-			int cards_per_row = 10;
+-			bool last_row_not_full = false;
+-			if(current_deck.main.size() > 40) {
+-				auto res = div(pile_size + 3, 4);
+-				cards_per_row = res.quot;
+-				last_row_not_full = res.rem != 3;
+-			}
+-			int y_index = (y - 164) / (CARD_THUMB_HEIGHT + DECK_LIST_VERTICAL_SPACING);
+-			int x_index = cards_per_row - 1;
+-			if(x < 750)
+-				x_index = ((x - 314) * x_index) / 436;
+-			auto seq = y_index * cards_per_row + x_index;
+-			if(seq >= pile_size) {
+-				if(!last_row_not_full)
+-					return;
+-				const float dx = 436.0f / (cards_per_row - 1);
+-				auto a = ((pile_size % cards_per_row) - 1) * dx + CARD_THUMB_WIDTH;
+-				if((x - 314) >= a)
+-					return;
+-				seq = y_index * cards_per_row + ((pile_size % cards_per_row) - 1);
+ 			}
+-			hovered_seq = seq;
+-			hovered_code = current_deck.main[hovered_seq]->code;
+ 			return;
+ 		}
+-		if(y >= 466 && y <= 530) {
+-			hovered_pos = 2;
+-			int pile_size = static_cast<int>(current_deck.extra.size());
+-			if(pile_size == 0)
+-				return;
+-			int cards_per_row = std::max(10, pile_size);
+-			auto seq = cards_per_row - 1;
+-			if(x < 750)
+-				seq = ((x - 314) * seq) / 436;
+-			if(seq >= pile_size)
+-				return;
+-			hovered_seq = seq;
+-			hovered_code = current_deck.extra[hovered_seq]->code;
+-			is_lastcard = x >= 772;
+-			return;
+-		}
+-		if(y >= 564 && y <= 628) {
+-			hovered_pos = 3;
+-			int pile_size = static_cast<int>(current_deck.side.size());
+-			if(pile_size == 0)
+-				return;
+-			int cards_per_row = std::max(10, pile_size);
+-			auto seq = cards_per_row - 1;
+-			if(x < 750)
+-				seq = ((x - 314) * seq) / 436;
+-			if(seq >= pile_size)
+-				return;
+-			hovered_seq = seq;
+-			hovered_code = current_deck.side[hovered_seq]->code;
+-			is_lastcard = x >= 772;
+-		}
+ 	};
+ 	UpdateHoverCode();
+ 	if(is_draging) {
+@@ -1126,14 +1079,25 @@ void DeckBuilder::FilterCards(bool force_refresh) {
+ 			continue;
+ 		std::vector<const CardDataC*> searchterm_results;
+ 		for(const auto& card : gDataManager->cards) {
+-			if(!CheckCardProperties(card.second))
++			//v16: a double-sided card is found when ONE of its sides fits everything; the list shows this side, and the card only once
++			const auto Fits = [&](const CardDataM& data) {
++				if(!CheckCardProperties(data))
++					return false;
++				for(const auto& search_parameter : search_parameters)
++					if(!CheckCardText(data, search_parameter))
++						return false;
++				return true;
++			};
++			const auto other = gDataManager->GetOtherSide(card.first);
++			if(other && other < card.first)
+ 				continue;
+-			for(const auto& search_parameter : search_parameters) {
+-				if(!CheckCardText(card.second, search_parameter))
+-					goto skip;
++			if(Fits(card.second))
++				searchterm_results.push_back(&card.second._data);
++			else if(other) {
++				const auto it = gDataManager->cards.find(other);
++				if(it != gDataManager->cards.end() && Fits(it->second))
++					searchterm_results.push_back(&it->second._data);
+ 			}
+-			searchterm_results.push_back(&card.second._data);
+-		skip:;
+ 		}
+ 		if(searchterm_results.size())
+ 			searched_terms[term_] = searchterm_results;
+@@ -1528,6 +1492,7 @@ void DeckBuilder::RefreshLimitationStatusOnAdded(const CardDataC* card, DeckType
+ 	}
+ }
+ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
++	pointer = DeckSide(pointer);
+ 	if(pointer->isRitualMonster()) {
+ 		if(mainGame->is_siding) {
+ 			if(mainGame->dInfo.HasFieldFlag(DUEL_EXTRA_DECK_RITUAL))
+@@ -1535,10 +1500,12 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
  		} else if(pointer->isRush() && !forced)
  			return false;
  	}
@@ -2793,7 +3444,7 @@ index 86296d5..8978da4 100644
  	auto& container = current_deck.main;
  	if(!forced && !mainGame->is_siding) {
  		if(main_and_extra_legend_count_monster >= 1 && (pointer->ot & SCOPE_LEGEND) && (pointer->type & TYPE_MONSTER))
-@@ -1549,7 +1551,7 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
+@@ -1549,7 +1516,7 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
  			return false;
  		if(main_skill_count >= 1 && (pointer->type & TYPE_SKILL))
  			return false;
@@ -2802,7 +3453,15 @@ index 86296d5..8978da4 100644
  			return false;
  	}
  	if(seq >= 0 && seq < (int)container.size())
-@@ -1570,7 +1572,7 @@ bool DeckBuilder::push_extra(const CardDataC* pointer, int seq, bool forced) {
+@@ -1561,6 +1528,7 @@ bool DeckBuilder::push_main(const CardDataC* pointer, int seq, bool forced) {
+ 	return true;
+ }
+ bool DeckBuilder::push_extra(const CardDataC* pointer, int seq, bool forced) {
++	pointer = DeckSide(pointer);
+ 	if(pointer->isRitualMonster()) {
+ 		if(mainGame->is_siding) {
+ 			if(!mainGame->dInfo.HasFieldFlag(DUEL_EXTRA_DECK_RITUAL))
+@@ -1570,13 +1538,13 @@ bool DeckBuilder::push_extra(const CardDataC* pointer, int seq, bool forced) {
  	} else if(pointer->type & TYPE_LINK) {
  		if(pointer->type & TYPE_SPELL)
  			return false;
@@ -2811,15 +3470,125 @@ index 86296d5..8978da4 100644
  		return false;
  	auto& container = current_deck.extra;
  	if(!forced && !mainGame->is_siding) {
-@@ -1589,7 +1591,7 @@ bool DeckBuilder::push_extra(const CardDataC* pointer, int seq, bool forced) {
+ 		if(main_and_extra_legend_count_monster >= 1 && (pointer->ot & SCOPE_LEGEND))
+ 			return false;
+-		if(container.size() >= 15)
++		if(container.size() >= MAX_EXTRA_DECK)
+ 			return false;
+ 	}
+ 	if(seq >= 0 && seq < (int)container.size())
+@@ -1588,8 +1556,9 @@ bool DeckBuilder::push_extra(const CardDataC* pointer, int seq, bool forced) {
+ 	return true;
  }
  bool DeckBuilder::push_side(const CardDataC* pointer, int seq, bool forced) {
++	pointer = DeckSide(pointer);
  	auto& container = current_deck.side;
 -	if(!mainGame->is_siding && !forced && container.size() >= 15)
 +	if(!mainGame->is_siding && !forced && container.size() >= std::min<size_t>(MAX_BIG_DECK, std::max<size_t>(15, current_deck.main.size()))) //BILEL&&YUGI v14: a big Side Deck is never bigger than the Main Deck
  		return false;
  	if(seq >= 0 && seq < (int)container.size())
  		container.insert(container.begin() + seq, pointer);
+@@ -1624,6 +1593,7 @@ void DeckBuilder::pop_side(int seq) {
+ 	RefreshLimitationStatusOnRemoved(pcard, DeckType::SIDE);
+ }
+ bool DeckBuilder::check_limit(const CardDataC* pointer) {
++	pointer = DeckSide(pointer);
+ 	uint32_t limitcode = pointer->alias ? pointer->alias : pointer->code;
+ 	int found = 0;
+ 	int limit = filterList->whitelist ? 0 : 3;
+@@ -1653,4 +1623,73 @@ void DeckBuilder::RefreshCurrentDeck() {
+ 	DeckManager::RefreshDeck(current_deck);
+ 	RefreshLimitationStatus();
+ }
++const CardDataC* DeckBuilder::DeckSide(const CardDataC* card) {
++	const auto other = card ? gDataManager->GetOtherSide(card->code) : 0;
++	const auto* o = other && other < card->code ? gDataManager->GetCardData(other) : nullptr;
++	return o ? o : card;
++}
++void DeckBuilder::LayoutDecks() {
++	constexpr int X1 = 310, X2 = 797, TOP = 137, BOTTOM = 630, BAR = 20, GAP = 3, SMALL = 50;
++	const int big = std::min(std::max(gGameConfig->deck_focus, 1), 3);
++	const int big_h = BOTTOM - TOP - 3 * (BAR + GAP) - 2 * GAP - 2 * SMALL;
++	int y = TOP;
++	for(int d = 1; d < 4; ++d) {
++		title[d] = { X1, y, X2, y + BAR };
++		y += BAR + GAP;
++		const int h = d == big ? big_h : SMALL;
++		body[d] = { X1, y, X2, y + h };
++		y += h + GAP;
++		const auto& deck = d == 1 ? current_deck.main : d == 2 ? current_deck.extra : current_deck.side;
++		auto& out = places[d];
++		out.clear();
++		for(size_t i = 0; i < deck.size(); ++i) {
++			if(gGameConfig->deck_stack) {
++				const auto it = std::find_if(out.begin(), out.end(), [&](const Place& p) { return p.card == deck[i]; });
++				if(it != out.end()) {
++					++it->copies;
++					it->seq = static_cast<int>(i);
++					continue;
++				}
++			}
++			out.push_back({ {}, static_cast<int>(i), 1, deck[i] });
++		}
++		const int n = static_cast<int>(out.size());
++		if(!n)
++			continue;
++		//the biggest cards that do not cover each other; if that is impossible, small cards that cover each other as little as possible
++		const float w = X2 - X1 - 8.f, hh = h - 6.f;
++		float best_h = 40.f, best_dx = 0.f, best_see = -1.f;
++		int best_cols = 1;
++		for(float ch = d == big ? 64.f : 44.f; ch >= (d == big ? 43.f : 44.f); ch -= 1.f) {
++			const float cw = ch * CARD_THUMB_WIDTH / CARD_THUMB_HEIGHT;
++			const int rows = std::max(1, static_cast<int>((hh + 3.f) / (ch + 3.f))), cols = std::max((n + rows - 1) / rows, static_cast<int>((w + 4.f) / (cw + 4.f)));
++			const float dx = cols > 1 ? (w - cw) / (cols - 1) : 0.f, see = cols > 1 ? std::min(1.f, dx / cw) : 1.f;
++			if(see > best_see + 0.02f) { best_see = see; best_h = ch; best_cols = cols; best_dx = dx; }
++			if(see >= 1.f) break;
++		}
++		const float cw = best_h * CARD_THUMB_WIDTH / CARD_THUMB_HEIGHT;
++		for(int i = 0; i < n; ++i) {
++			const float x = X1 + 4.f + (i % best_cols) * best_dx, cy = body[d].UpperLeftCorner.Y + 3.f + (i / best_cols) * (best_h + 3.f);
++			out[i].rect = { static_cast<int>(x), static_cast<int>(cy), static_cast<int>(x + cw), static_cast<int>(cy + best_h) };
++		}
++	}
++	stack_button = { X1 + 118, title[big].UpperLeftCorner.Y + 2, X1 + 176, title[big].LowerRightCorner.Y - 2 };
++}
++//a click on the title of a deck makes it big; a click on "x3" puts the copies together or apart
++bool DeckBuilder::DeckTitleClick() {
++	const auto at = mainGame->Resize(mouse_pos.X, mouse_pos.Y, true);
++	LayoutDecks();
++	if(stack_button.isPointInside(at)) {
++		gGameConfig->deck_stack = !gGameConfig->deck_stack;
++		return true;
++	}
++	for(int d = 1; d < 4; ++d) {
++		if(title[d].isPointInside(at)) {
++			gGameConfig->deck_focus = d;
++			return true;
++		}
++	}
++	return false;
++}
++
+ }
+diff --git a/gframe/deck_con.h b/gframe/deck_con.h
+index 9268ae8..233c985 100644
+--- a/gframe/deck_con.h
++++ b/gframe/deck_con.h
+@@ -117,6 +117,14 @@ private:
+ 	Deck current_deck;
+ public:
+ 	uint32_t hovered_code;
++	//BILEL&&YUGI v16 [Bilel 2027-01-02]: one deck is BIG (click its title), the two others are one small row; "x3" = the copies together
++public:
++	struct Place { irr::core::recti rect; int seq; int copies; const CardDataC* card; }; //rect in the 1024 x 640 reference; seq = place in the deck of the LAST copy
++	std::vector<Place> places[4]; //1 Main, 2 Extra, 3 Side
++	irr::core::recti title[4], body[4], stack_button;
++	void LayoutDecks();
++	bool DeckTitleClick();
++	static const CardDataC* DeckSide(const CardDataC* card); //a double-sided card is ONE card: the deck always holds the same number
+ 	int hovered_pos;
+ 	int hovered_seq;
+ 	int is_lastcard;
 diff --git a/gframe/deck_manager.cpp b/gframe/deck_manager.cpp
 index 0ad250f..dc9e28b 100644
 --- a/gframe/deck_manager.cpp
@@ -2864,15 +3633,21 @@ index 0ad250f..dc9e28b 100644
  		if(card->type & (cd->type & TYPE_LINK && cd->type & TYPE_MONSTER))
  			return true;
 diff --git a/gframe/drawing.cpp b/gframe/drawing.cpp
-index f81575f..7052753 100644
+index f81575f..9f23b80 100644
 --- a/gframe/drawing.cpp
 +++ b/gframe/drawing.cpp
-@@ -1,3 +1,4 @@
+@@ -1,8 +1,10 @@
 +#include <iterator>
  #include <cmath>
  #include <algorithm>
  #include "game_config.h"
-@@ -56,80 +57,53 @@ void Game::DrawBackGround() {
+ #include <irrlicht.h>
+ #include "game.h"
++#include "bilelyugi_ui.h"
+ #include "materials.h"
+ #include "client_card.h"
+ #include "deck_manager.h"
+@@ -56,80 +58,53 @@ void Game::DrawBackGround() {
  			return 3;
  		}
  	}();
@@ -2988,7 +3763,7 @@ index f81575f..7052753 100644
  
  	driver->setMaterial(matManager.mBackLine);
  	//select field
-@@ -198,7 +172,7 @@ void Game::DrawBackGround() {
+@@ -198,7 +173,7 @@ void Game::DrawBackGround() {
  		return;
  	if(!dInfo.HasFieldFlag(DUEL_EMZONE) && dField.hovered_location == LOCATION_MZONE && dField.hovered_sequence > 4 && dField.hovered_sequence < 7) //BILEL&&YUGI Stage B: sequences 7-11 are the vexed zones
  		return;
@@ -2997,7 +3772,7 @@ index f81575f..7052753 100644
  		return;
  	setAlpha(matManager.mLinkedField, skin::DUELFIELD_LINKED_VAL);
  	setAlpha(matManager.mMutualLinkedField, skin::DUELFIELD_MUTUAL_LINKED_VAL);
-@@ -379,8 +353,6 @@ void Game::DrawCards() {
+@@ -379,8 +354,6 @@ void Game::DrawCards() {
  				DrawCard(pcard);
  		for(auto& pcard : dField.deck[p])
  			DrawCard(pcard);
@@ -3006,7 +3781,16 @@ index f81575f..7052753 100644
  		for(auto& pcard : dField.grave[p])
  			DrawCard(pcard);
  		for(auto& pcard : dField.remove[p]) {
-@@ -402,14 +374,14 @@ void Game::DrawCard(ClientCard* pcard) {
+@@ -398,22 +371,28 @@ void Game::DrawCard(ClientCard* pcard) {
+ 		uint32_t movetime = std::min<uint32_t>(delta_time, pcard->aniFrame);
+ 		if(pcard->is_moving) {
+ 			pcard->curPos += (pcard->dPos * movetime);
++			if(pcard->fly_total > 0.f) { //BILEL&&YUGI v16: starts softly, lands softly, on a small curve
++				const float t = std::min(1.f, 1.f - (pcard->aniFrame - static_cast<float>(movetime)) / pcard->fly_total), k = t * t * (3.f - 2.f * t);
++				pcard->curPos = pcard->fly_from + (pcard->fly_to - pcard->fly_from) * k;
++				pcard->curPos.Z += pcard->fly_arc * 4.f * t * (1.f - t);
++			}
+ 			pcard->curRot += (pcard->dRot * movetime);
  			pcard->mTransform.setTranslation(pcard->curPos);
  			pcard->mTransform.setRotationRadians(pcard->curRot);
  			if(pcard->location == LOCATION_HAND)
@@ -3023,7 +3807,12 @@ index f81575f..7052753 100644
  			pcard->py_from = false;
  			pcard->aniFrame = 0;
  			pcard->is_moving = false;
-@@ -424,7 +396,7 @@ void Game::DrawCard(ClientCard* pcard) {
+ 			pcard->is_fading = false;
++			pcard->fly_total = 0.f;
+ 			if(std::exchange(pcard->refresh_on_stop, false))
+ 				pcard->UpdateDrawCoordinates(true);
+ 		}
+@@ -424,7 +403,7 @@ void Game::DrawCard(ClientCard* pcard) {
  	if(pcard->is_moving && pcard->controler <= 1 && (pcard->py_from || (pcard->location == LOCATION_REMOVED && pcard->IsPyramidHidden()))) {
  		//BILEL&&YUGI: the card shrinks while it flies into the py zone and grows while it flies out of it
  		float zx, zy, zhw;
@@ -3032,7 +3821,7 @@ index f81575f..7052753 100644
  		const float d = std::sqrt((pcard->curPos.X - zx) * (pcard->curPos.X - zx) + (pcard->curPos.Y - zy) * (pcard->curPos.Y - zy));
  		const float scale = 0.3f + 0.7f * std::min(1.0f, d / (zhw * 7.0f));
  		irr::core::matrix4 scaleMat;
-@@ -434,7 +406,7 @@ void Game::DrawCard(ClientCard* pcard) {
+@@ -434,7 +413,7 @@ void Game::DrawCard(ClientCard* pcard) {
  			//deck -> py zone: the card first rises above the pile and then comes down into the zone (an arc),
  			//so it never looks as if it came out of the middle of the pile
  			float ax, ay, ahw, ahh, deckdist;
@@ -3041,7 +3830,7 @@ index f81575f..7052753 100644
  			const float s = (deckdist > 0.001f) ? std::max(0.0f, std::min(1.0f, 1.0f - d / deckdist)) : 1.0f;
  			const float lift = 0.7f * std::sin(irr::core::PI * s);
  			worldTransform.setTranslation(worldTransform.getTranslation() + irr::core::vector3df(0.0f, 0.0f, lift));
-@@ -606,6 +578,54 @@ void Game::DrawMisc() {
+@@ -606,6 +585,54 @@ void Game::DrawMisc() {
  		driver->setTransform(irr::video::ETS_WORLD, it);
  		driver->drawVertexPrimitiveList(matManager.vChainNum, 4, matManager.iRectangle, 2);
  	}
@@ -3096,7 +3885,7 @@ index f81575f..7052753 100644
  	//lp bar  (BILEL&&YUGI: compact info boxes in the two top corners of the 3D area instead of the long bars)
  	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
  	const auto& oppo = dInfo.isTeam1 ? dInfo.opponames : dInfo.selfnames;
-@@ -700,24 +720,11 @@ void Game::DrawMisc() {
+@@ -700,24 +727,11 @@ void Game::DrawMisc() {
  #undef LPRECTCOLOR
  #undef TMCOL
  #undef TMRECTCOLOR
@@ -3123,7 +3912,7 @@ index f81575f..7052753 100644
  		for(auto* btn : { phase_glow }) { //only the button of the CURRENT phase (not the buttons that are merely available)
  			if(btn && btn->isVisible()) {
  				auto r = btn->getAbsolutePosition();
-@@ -734,32 +741,6 @@ void Game::DrawMisc() {
+@@ -734,32 +748,6 @@ void Game::DrawMisc() {
  #undef LPCOLOR
  #undef SKCOLOR
  
@@ -3156,7 +3945,7 @@ index f81575f..7052753 100644
  }
  /*
  Draws the stats of a card based on its relative position
-@@ -872,167 +853,57 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
+@@ -872,167 +860,57 @@ void Game::DrawStackIndicator(epro::wstringview text, const Materials::QuadVerte
  	//int width = dim.Width / 2, height = dim.Height / 2;
  	float x0 = (v[0].Pos.X + v[1].Pos.X) / 2.0f;
  	float y0 = (opponent) ? v[0].Pos.Y : v[2].Pos.Y;
@@ -3343,7 +4132,7 @@ index f81575f..7052753 100644
  		//while a claim is running the number is hidden; it comes back (as 0) when every card has reached its destination
  		if(pyClaiming[p]) {
  			bool flying = false;
-@@ -1048,63 +919,20 @@ void Game::DrawPyramidZones() {
+@@ -1048,63 +926,20 @@ void Game::DrawPyramidZones() {
  			check(dField.extra[p]);
  			check(dField.mzone[p]);
  			check(dField.szone[p]);
@@ -3414,7 +4203,7 @@ index f81575f..7052753 100644
  void Game::DrawGUI() {
  	if(imageLoading.size()) {
  		for(auto mit = imageLoading.begin(); mit != imageLoading.end();) {
-@@ -1215,6 +1043,9 @@ void Game::DrawGUI() {
+@@ -1215,6 +1050,9 @@ void Game::DrawGUI() {
  }
  void Game::DrawSpec() {
  	DrawPyramidWindow(); //BILEL&&YUGI
@@ -3424,7 +4213,7 @@ index f81575f..7052753 100644
  	const auto drawrect2 = ResizeWin(574, 150, 574 + CARD_IMG_WIDTH, 150 + CARD_IMG_HEIGHT);
  	if(showcard) {
  		switch(showcard) {
-@@ -1329,6 +1160,8 @@ void Game::DrawSpec() {
+@@ -1329,6 +1167,8 @@ void Game::DrawSpec() {
  				lstr = gDataManager->GetSysString(1700 + showcardcode);
  			} else if(showcardcode == 20) { //BILEL&&YUGI: Pyramid Phase banner
  				lstr = L"Pyramid Phase";
@@ -3433,7 +4222,7 @@ index f81575f..7052753 100644
  			}
  			auto pos = lpcFont->getDimensionustring(lstr);
  			if(showcardp < 10.0f) {
-@@ -1371,6 +1204,17 @@ void Game::DrawSpec() {
+@@ -1371,6 +1211,17 @@ void Game::DrawSpec() {
  		showChat = false;
  		hideChatTimer--;
  	}
@@ -3451,7 +4240,7 @@ index f81575f..7052753 100644
  	for(int i = 0; i < 8; ++i) {
  		static constexpr uint32_t chatColor[] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xff8080ff, 0xffff4040, 0xffff4040,
  										   0xffff4040, 0xff40ff40, 0xff4040ff, 0xff40ffff, 0xffff40ff, 0xffffff40, 0xffffffff, 0xff808080, 0xff404040};
-@@ -1380,6 +1224,39 @@ void Game::DrawSpec() {
+@@ -1380,6 +1231,39 @@ void Game::DrawSpec() {
  				continue;
  			if(!showChat && i > 2)
  				continue;
@@ -3491,7 +4280,7 @@ index f81575f..7052753 100644
  			int w = textFont->getDimensionustring(chatMsg[i]).Width;
  			irr::core::recti chatrect = wChat->getRelativePosition();
  			auto rectloc = chatrect;
-@@ -1394,7 +1271,7 @@ void Game::DrawSpec() {
+@@ -1394,7 +1278,7 @@ void Game::DrawSpec() {
  		}
  	}
  }
@@ -3500,7 +4289,7 @@ index f81575f..7052753 100644
  	static irr::video::ITexture* prevbg = nullptr;
  	static irr::core::recti dest_size = { 0,0,0,0 };
  	static irr::core::recti bg_size = { 0,0,0,0 };
-@@ -1428,6 +1305,10 @@ void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
+@@ -1428,6 +1312,10 @@ void Game::DrawBackImage(irr::video::ITexture* texture, bool resized) {
  			}
  		}
  	}
@@ -3511,8 +4300,204 @@ index f81575f..7052753 100644
  	if(gGameConfig->accurate_bg_resize)
  		imageManager.draw2DImageFilterScaled(texture, dest_size, bg_size);
  	else
+@@ -1512,6 +1400,7 @@ void Game::HideElement(irr::gui::IGUIElement * win, bool set_action) {
+ 	fadingList.push_back(fu);
+ }
+ void Game::PopupElement(irr::gui::IGUIElement * element, int hideframe) {
++	CenterOnBoard(element); //BILEL&&YUGI v16
+ 	element->getParent()->bringToFront(element);
+ 	if(!is_building)
+ 		dField.panel = element;
+@@ -1527,7 +1416,7 @@ void Game::WaitFrameSignal(int frame, std::unique_lock<epro::mutex>& _lck) {
+ 	signalFrame = (gGameConfig->quick_animation && frame >= 12) ? 12 * 1000 / 60 : frame * 1000 / 60;
+ 	frameSignal.Wait(_lck);
+ }
+-void Game::DrawThumb(const CardDataC* cp, irr::core::vector2di pos, LFList* lflist, bool drag, const irr::core::recti* cliprect, bool load_image) {
++void Game::DrawThumb(const CardDataC* cp, irr::core::vector2di pos, LFList* lflist, bool drag, const irr::core::recti* cliprect, bool load_image, float size_k) {
+ 	auto code = cp->code;
+ 	auto flit = lflist->GetLimitationIterator(cp);
+ 	int count = 3;
+@@ -1540,15 +1429,21 @@ void Game::DrawThumb(const CardDataC* cp, irr::core::vector2di pos, LFList* lfli
+ 	if (!img)
+ 		return;
+ 	irr::core::dimension2du size = img->getOriginalSize();
+-	irr::core::recti dragloc = Resize(pos.X, pos.Y, pos.X + CARD_THUMB_WIDTH, pos.Y + CARD_THUMB_HEIGHT);
+-	irr::core::recti limitloc = Resize(pos.X, pos.Y, pos.X + 20, pos.Y + 20);
+-	irr::core::recti otloc = Resize(pos.X + 7, pos.Y + 50, pos.X + 37, pos.Y + 65);
++	irr::core::recti dragloc = Resize(pos.X, pos.Y, pos.X + CARD_THUMB_WIDTH * size_k, pos.Y + CARD_THUMB_HEIGHT * size_k);
++	irr::core::recti limitloc = Resize(pos.X, pos.Y, pos.X + 20 * size_k, pos.Y + 20 * size_k);
++	irr::core::recti otloc = Resize(pos.X + 7 * size_k, pos.Y + 50 * size_k, pos.X + 37 * size_k, pos.Y + 65 * size_k);
+ 	if(drag) {
+ 		dragloc = irr::core::recti(pos.X, pos.Y, pos.X + Scale(CARD_THUMB_WIDTH * window_scale.X), pos.Y + Scale(CARD_THUMB_HEIGHT * window_scale.Y));
+ 		limitloc = irr::core::recti(pos.X, pos.Y, pos.X + Scale(20 * window_scale.X), pos.Y + Scale(20 * window_scale.Y));
+ 		otloc = irr::core::recti(pos.X + 7, pos.Y + 50 * window_scale.Y, pos.X + 37 * window_scale.X, pos.Y + 65 * window_scale.Y);
+ 	}
+ 	driver->draw2DImage(img, dragloc, irr::core::recti(0, 0, size.Width, size.Height), cliprect);
++	if(vexui::ButtonFace::draw_icon && gDataManager->GetOtherSide(code)) { //BILEL&&YUGI v16: a double-sided card
++		const int s_ = dragloc.getWidth() * 2 / 5;
++		const irr::core::recti sign(dragloc.LowerRightCorner.X - s_, dragloc.LowerRightCorner.Y - s_, dragloc.LowerRightCorner.X, dragloc.LowerRightCorner.Y);
++		driver->draw2DRectangle(0xe0101820, sign, cliprect);
++		vexui::ButtonFace::draw_icon(0xE914, sign, cliprect ? *cliprect : irr::core::recti(0, 0, window_size.Width, window_size.Height));
++	}
+ 	if(!is_siding) {
+ 		switch(count) {
+ 			case -1:
+@@ -1604,105 +1499,54 @@ void Game::DrawDeckBd() {
+ 	};
+ 	const auto& current_deck = deckBuilder.GetCurrentDeck();
+ 
+-	//main deck
+-	{
+-		DRAWRECT(MAIN_INFO, 310, 137, 797, 157);
+-		DRAWOUTLINE(MAIN_INFO, 309, 136, 797, 157);
+-
+-		DrawShadowText(textFont, gDataManager->GetSysString(1330), Resize(314, 136, 409, 156), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto main_deck_size_str = GetDeckSizeStr(current_deck.main, gdeckManager->pre_deck.main);
+-		DrawShadowText(numFont, main_deck_size_str, Resize(379, 137, 439, 157), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto main_types_count_str = epro::format(L"{} {} {} {} {} {}",
+-													  gDataManager->GetSysString(1312), deckBuilder.main_monster_count,
+-													  gDataManager->GetSysString(1313), deckBuilder.main_spell_count,
+-													  gDataManager->GetSysString(1314), deckBuilder.main_trap_count);
+-
+-		const auto mainpos = Resize(310, 137, 797, 157);
+-		const auto mainDeckTypeSize = textFont->getDimensionustring(main_types_count_str);
+-		const auto pos = irr::core::recti(mainpos.LowerRightCorner.X - mainDeckTypeSize.Width - 5, mainpos.UpperLeftCorner.Y,
+-										  mainpos.LowerRightCorner.X, mainpos.LowerRightCorner.Y);
+-
+-		DrawShadowText(textFont, main_types_count_str, pos, irr::core::recti{ 1, 1, 1, 1 }, 0xffffffff, 0xff000000, false, true);
+-
+-		DRAWRECT(MAIN, 310, 160, 797, 436);
+-		DRAWOUTLINE(MAIN, 309, 159, 797, 436);
+-
+-		const int cards_per_row = (current_deck.main.size() > 40) ? static_cast<int>((current_deck.main.size() - 41) / 4 + 11) : 10;
+-		const float dx = 436.0f / (cards_per_row - 1);
+-
+-		for(int i = 0; i < static_cast<int>(current_deck.main.size()); ++i) {
+-			DrawThumb(current_deck.main[i], irr::core::vector2di(314 + (i % cards_per_row) * dx, 164 + (i / cards_per_row) * 68), deckBuilder.filterList);
+-			if(deckBuilder.hovered_pos == 1 && deckBuilder.hovered_seq == i)
+-				driver->draw2DRectangleOutline(Resize(313 + (i % cards_per_row) * dx, 163 + (i / cards_per_row) * 68, 359 + (i % cards_per_row) * dx, 228 + (i / cards_per_row) * 68), skin::DECK_WINDOW_HOVERED_CARD_OUTLINE_VAL);
+-		}
+-	}
+-	//extra deck
+-	{
+-		DRAWRECT(EXTRA_INFO, 310, 440, 797, 460);
+-		DRAWOUTLINE(EXTRA_INFO, 309, 439, 797, 460);
+-
+-		DrawShadowText(textFont, gDataManager->GetSysString(1331), Resize(314, 439, 409, 459), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto extra_deck_size_str = GetDeckSizeStr(current_deck.extra, gdeckManager->pre_deck.extra);
+-		DrawShadowText(numFont, extra_deck_size_str, Resize(379, 440, 439, 460), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto extra_types_count_str = epro::format(L"{} {} {} {} {} {} {} {} {} {}",
+-													   gDataManager->GetSysString(1056), deckBuilder.extra_fusion_count,
+-													   gDataManager->GetSysString(1073), deckBuilder.extra_xyz_count,
+-													   gDataManager->GetSysString(1063), deckBuilder.extra_synchro_count,
+-													   gDataManager->GetSysString(1076), deckBuilder.extra_link_count,
+-													   gDataManager->GetSysString(1057), deckBuilder.extra_rush_ritual_count);
+-
+-		const auto extrapos = Resize(310, 440, 797, 460);
+-		const auto extraDeckTypeSize = textFont->getDimensionustring(extra_types_count_str);
+-		const auto pos = irr::core::recti(extrapos.LowerRightCorner.X - extraDeckTypeSize.Width - 5, extrapos.UpperLeftCorner.Y,
+-										  extrapos.LowerRightCorner.X, extrapos.LowerRightCorner.Y);
+-
+-		DrawShadowText(textFont, extra_types_count_str, pos, irr::core::recti{ 1, 1, 1, 1 }, 0xffffffff, 0xff000000, false, true);
+-
+-		DRAWRECT(EXTRA, 310, 463, 797, 533);
+-		DRAWOUTLINE(EXTRA, 309, 462, 797, 533);
+-
+-		const float dx = (current_deck.extra.size() <= 10) ? (436.0f / 9.0f) : (436.0f / (current_deck.extra.size() - 1));
+-
+-		for(size_t i = 0; i < current_deck.extra.size(); ++i) {
+-			DrawThumb(current_deck.extra[i], irr::core::vector2di(314 + i * dx, 466), deckBuilder.filterList);
+-			if(deckBuilder.hovered_pos == 2 && deckBuilder.hovered_seq == (int)i)
+-				driver->draw2DRectangleOutline(Resize(313 + i * dx, 465, 359 + i * dx, 531), skin::DECK_WINDOW_HOVERED_CARD_OUTLINE_VAL);
+-		}
+-	}
+-	//side deck
+-	{
+-		DRAWRECT(SIDE_INFO, 310, 537, 797, 557);
+-		DRAWOUTLINE(SIDE_INFO, 309, 536, 797, 557);
+-
+-		DrawShadowText(textFont, gDataManager->GetSysString(1332), Resize(314, 536, 409, 556), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto side_deck_size_str = GetDeckSizeStr(current_deck.side, gdeckManager->pre_deck.side);
+-		DrawShadowText(numFont, side_deck_size_str, Resize(379, 536, 439, 556), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
+-
+-		const auto side_types_count_str = epro::format(L"{} {} {} {} {} {}",
+-													  gDataManager->GetSysString(1312), deckBuilder.side_monster_count,
+-													  gDataManager->GetSysString(1313), deckBuilder.side_spell_count,
+-													  gDataManager->GetSysString(1314), deckBuilder.side_trap_count);
+-
+-		const auto sidepos = Resize(310, 537, 797, 557);
+-		const auto sideDeckTypeSize = textFont->getDimensionustring(side_types_count_str);
+-		const auto pos = irr::core::recti(sidepos.LowerRightCorner.X - sideDeckTypeSize.Width - 5, sidepos.UpperLeftCorner.Y,
+-										  sidepos.LowerRightCorner.X, sidepos.LowerRightCorner.Y);
+-
+-		DrawShadowText(textFont, side_types_count_str, pos, irr::core::recti{ 1, 1, 1, 1 }, 0xffffffff, 0xff000000, false, true);
+-		DRAWRECT(SIDE, 310, 560, 797, 630);
+-		DRAWOUTLINE(SIDE, 309, 559, 797, 630);
+-
+-		const float dx = (current_deck.side.size() <= 10) ? (436.0f / 9.0f) : (436.0f / (current_deck.side.size() - 1));
+-
+-		for(size_t i = 0; i < current_deck.side.size(); ++i) {
+-			DrawThumb(current_deck.side[i], irr::core::vector2di(314 + i * dx, 564), deckBuilder.filterList);
+-			if(deckBuilder.hovered_pos == 3 && deckBuilder.hovered_seq == (int)i)
+-				driver->draw2DRectangleOutline(Resize(313 + i * dx, 563, 359 + i * dx, 629), skin::DECK_WINDOW_HOVERED_CARD_OUTLINE_VAL);
++	//BILEL&&YUGI v16: the three decks (DeckBuilder::LayoutDecks gives every place)
++	deckBuilder.LayoutDecks();
++	const auto Ref = [&](const irr::core::recti& r) { return Resize(r.UpperLeftCorner.X, r.UpperLeftCorner.Y, r.LowerRightCorner.X, r.LowerRightCorner.Y); };
++	for(int d = 1; d < 4; ++d) {
++		const auto& t = deckBuilder.title[d];
++		const auto& b = deckBuilder.body[d];
++		const auto& deck = d == 1 ? current_deck.main : d == 2 ? current_deck.extra : current_deck.side;
++		const auto& before = d == 1 ? gdeckManager->pre_deck.main : d == 2 ? gdeckManager->pre_deck.extra : gdeckManager->pre_deck.side;
++		const bool big = d == std::min(std::max(gGameConfig->deck_focus, 1), 3);
++		const auto bar = Ref(t);
++		const bool over = !big && bar.isPointInside(vexui::ButtonFace::mouse);
++		if(d == 1) { driver->draw2DRectangle(bar, DECKCOLOR(MAIN_INFO)); driver->draw2DRectangle(Ref(b), DECKCOLOR(MAIN)); }
++		else if(d == 2) { driver->draw2DRectangle(bar, DECKCOLOR(EXTRA_INFO)); driver->draw2DRectangle(Ref(b), DECKCOLOR(EXTRA)); }
++		else { driver->draw2DRectangle(bar, DECKCOLOR(SIDE_INFO)); driver->draw2DRectangle(Ref(b), DECKCOLOR(SIDE)); }
++		if(over) driver->draw2DRectangle(0x40ffe7a3, bar);
++		driver->draw2DRectangleOutline(bar, big ? 0xffe0b95f : over ? 0xffffe7a3 : 0xffaaaaaa);
++		driver->draw2DRectangleOutline(Ref(b), big ? 0xffe0b95f : 0xff808080);
++		const int y = t.UpperLeftCorner.Y;
++		DrawShadowText(textFont, gDataManager->GetSysString(1329 + d), Resize(314, y - 1, 409, y + 19), Resize(1, 1, 1, 1), big ? 0xffffe08a : 0xffffffff, 0xff000000, false, true);
++		DrawShadowText(numFont, GetDeckSizeStr(deck, before), Resize(379, y, 439, y + 20), Resize(1, 1, 1, 1), 0xffffffff, 0xff000000, false, true);
++		std::wstring kinds;
++		if(d == 2)
++			kinds = epro::format(L"{} {} {} {} {} {} {} {} {} {}", gDataManager->GetSysString(1056), deckBuilder.extra_fusion_count, gDataManager->GetSysString(1073), deckBuilder.extra_xyz_count, gDataManager->GetSysString(1063), deckBuilder.extra_synchro_count,
++				gDataManager->GetSysString(1076), deckBuilder.extra_link_count, gDataManager->GetSysString(1057), deckBuilder.extra_rush_ritual_count);
++		else
++			kinds = epro::format(L"{} {} {} {} {} {}", gDataManager->GetSysString(1312), d == 1 ? deckBuilder.main_monster_count : deckBuilder.side_monster_count, gDataManager->GetSysString(1313), d == 1 ? deckBuilder.main_spell_count : deckBuilder.side_spell_count,
++				gDataManager->GetSysString(1314), d == 1 ? deckBuilder.main_trap_count : deckBuilder.side_trap_count);
++		const auto wide = static_cast<int>(textFont->getDimensionustring(kinds).Width);
++		DrawShadowText(textFont, kinds, irr::core::recti(bar.LowerRightCorner.X - wide - 5, bar.UpperLeftCorner.Y, bar.LowerRightCorner.X, bar.LowerRightCorner.Y), irr::core::recti{ 1, 1, 1, 1 }, 0xffffffff, 0xff000000, false, true);
++		if(big) { //the button x3
++			const auto r = Ref(deckBuilder.stack_button);
++			const bool on = gGameConfig->deck_stack, hot = r.isPointInside(vexui::ButtonFace::mouse);
++			driver->draw2DRectangle(on ? 0xff2f8444 : 0xff3b4356, r);
++			driver->draw2DRectangleOutline(r, hot ? 0xffffe7a3 : 0xffe0b95f);
++			textFont->drawustring(on ? L"\u00d73  ON" : L"\u00d73  OFF", r, 0xffffffff, true, true);
++		} else if(over)
++			textFont->drawustring(L"click: big", irr::core::recti(Ref(deckBuilder.stack_button).UpperLeftCorner.X, bar.UpperLeftCorner.Y, bar.LowerRightCorner.X, bar.LowerRightCorner.Y), 0xffffe08a, false, true);
++		for(const auto& p : deckBuilder.places[d]) {
++			DrawThumb(p.card, p.rect.UpperLeftCorner, deckBuilder.filterList, false, nullptr, true, p.rect.getHeight() / static_cast<float>(CARD_THUMB_HEIGHT));
++			const auto r = Ref(p.rect);
++			if(p.copies > 1) {
++				const irr::core::recti n(r.LowerRightCorner.X - r.getWidth() * 3 / 5, r.LowerRightCorner.Y - Scale(17), r.LowerRightCorner.X, r.LowerRightCorner.Y);
++				driver->draw2DRectangle(0xe0180c28, n);
++				driver->draw2DRectangleOutline(n, 0xffe0b95f);
++				textFont->drawustring(epro::format(L"\u00d7{}", p.copies), n, 0xffffe08a, true, true);
++			}
++			if(deckBuilder.hovered_pos == d && deckBuilder.hovered_seq == p.seq)
++				driver->draw2DRectangleOutline(irr::core::recti(r.UpperLeftCorner.X - 1, r.UpperLeftCorner.Y - 1, r.LowerRightCorner.X, r.LowerRightCorner.Y), skin::DECK_WINDOW_HOVERED_CARD_OUTLINE_VAL);
+ 		}
+ 	}
+ 	//search result
 diff --git a/gframe/duelclient.cpp b/gframe/duelclient.cpp
-index 4d1fe74..41a8da9 100644
+index 4d1fe74..fc77684 100644
 --- a/gframe/duelclient.cpp
 +++ b/gframe/duelclient.cpp
 @@ -247,11 +247,11 @@ catch(...) { what = def; }
@@ -3522,7 +4507,8 @@ index 4d1fe74..41a8da9 100644
 -				TOI(sizes.main.max, mainGame->ebMainMax->getText(), 60);
 +				TOI(sizes.main.max, mainGame->ebMainMax->getText(), MAX_BIG_DECK);
  				TOI(sizes.extra.min, mainGame->ebExtraMin->getText(), 0);
- 				TOI(sizes.extra.max, mainGame->ebExtraMax->getText(), 15);
+-				TOI(sizes.extra.max, mainGame->ebExtraMax->getText(), 15);
++				TOI(sizes.extra.max, mainGame->ebExtraMax->getText(), MAX_EXTRA_DECK);
  				TOI(sizes.side.min, mainGame->ebSideMin->getText(), 0);
 -				TOI(sizes.side.max, mainGame->ebSideMax->getText(), 15);
 +				TOI(sizes.side.max, mainGame->ebSideMax->getText(), MAX_BIG_DECK);
@@ -3534,20 +4520,21 @@ index 4d1fe74..41a8da9 100644
  			str.append(epro::format(L"*{}\n", gDataManager->GetSysString(1230)));
  		}
 -		static constexpr DeckSizes ocg_deck_sizes{ {40,60}, {0,15}, {0,15} };
-+		static constexpr DeckSizes ocg_deck_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
++		static constexpr DeckSizes ocg_deck_sizes{ {40,MAX_BIG_DECK}, {0,MAX_EXTRA_DECK}, {0,MAX_BIG_DECK} };
  		static constexpr DeckSizes rush_deck_sizes{ {40,60}, {0,15}, {0,15} };
  		static constexpr DeckSizes speed_deck_sizes{ {20,30}, {0,6}, {0,6} };
  		static constexpr DeckSizes goat_deck_sizes{ {40,60}, {0,999}, {0,15} };
-@@ -963,6 +963,8 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
+@@ -963,6 +963,9 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
  		mainGame->btnSP->setSubElement(false);
  		mainGame->btnPP->setVisible(false);
  		mainGame->btnPP->setSubElement(false);
++		mainGame->btnRP->setEnabled(false);
 +		mainGame->btnRP->setVisible(false);
 +		mainGame->btnRP->setSubElement(false);
  		mainGame->btnM1->setVisible(false);
  		mainGame->btnM1->setSubElement(false);
  		mainGame->btnBP->setVisible(false);
-@@ -1217,6 +1219,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
+@@ -1217,6 +1220,7 @@ void DuelClient::HandleSTOCPacketLanAsync(const std::vector<uint8_t>& data) {
  		if(mainGame->wANCard->isVisible())
  			mainGame->HideElement(mainGame->wANCard);
  		mainGame->stQMessage->setText(gDataManager->GetSysString(1989).data());
@@ -3555,7 +4542,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		break;
  	}
-@@ -1284,6 +1287,14 @@ inline std::unique_lock<epro::mutex> LockIf() {
+@@ -1284,6 +1288,14 @@ inline std::unique_lock<epro::mutex> LockIf() {
  		return std::unique_lock<epro::mutex>(mainGame->gMutex);
  	return std::unique_lock<epro::mutex>();
  }
@@ -3570,7 +4557,7 @@ index 4d1fe74..41a8da9 100644
  int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  	auto& curMsg = mainGame->dInfo.curMsg;
  	auto PerformQueuedPanelConfirm = [&] {
-@@ -1318,6 +1329,9 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1318,6 +1330,9 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			replay_stream.emplace_back(curMsg, pbuf, len);
  		}
  	}
@@ -3580,7 +4567,7 @@ index 4d1fe74..41a8da9 100644
  	mainGame->wCmdMenu->setVisible(false);
  	if(curMsg != MSG_HINT && curMsg != MSG_SELECT_CARD && curMsg != MSG_SELECT_UNSELECT_CARD && curMsg != MSG_SELECT_SUM)
  		PerformQueuedPanelConfirm();
-@@ -1399,6 +1413,37 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1399,6 +1414,47 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		if(mainGame->dInfo.isReplay && (type == HINT_EVENT || type == HINT_MESSAGE || type == HINT_SELECTMSG || type == HINT_EFFECT))
  			return true;
  		switch (type) {
@@ -3592,6 +4579,16 @@ index 4d1fe74..41a8da9 100644
 +		case HINT_SIDE: { //BILEL&&YUGI v14
 +			auto lock = LockIf();
 +			mainGame->SideHint(data);
++			break;
++		}
++		case HINT_MARK: {
++			auto lock = LockIf();
++			mainGame->vex_mark[mainGame->LocalPlayer((data >> 4) & 1)][std::min<size_t>((data >> 8) & 0xff, 12)] = data & 3;
++			break;
++		}
++		case HINT_NEUTRAL: {
++			auto lock = LockIf();
++			mainGame->NeutralHint(data);
 +			break;
 +		}
 +		case HINT_SIDE_CARD: {
@@ -3618,7 +4615,7 @@ index 4d1fe74..41a8da9 100644
  		case HINT_EVENT: {
  			event_string = gDataManager->GetDesc(data, mainGame->dInfo.compat_mode).data();
  			break;
-@@ -1415,12 +1460,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1415,12 +1471,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			break;
  		}
  		case HINT_OPSELECTED: {
@@ -3638,7 +4635,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_EFFECT: {
-@@ -1428,7 +1478,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1428,7 +1489,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->showcardcode = data;
  			mainGame->showcarddif = 0;
  			mainGame->showcard = 1;
@@ -3647,7 +4644,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_RACE: {
-@@ -1436,8 +1486,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1436,8 +1497,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3658,7 +4655,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_ATTRIB: {
-@@ -1445,8 +1495,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1445,8 +1506,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3669,7 +4666,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_CODE: {
-@@ -1454,8 +1504,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1454,8 +1515,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3680,7 +4677,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_NUMBER: {
-@@ -1463,8 +1513,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1463,8 +1524,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			mainGame->AddLog(text);
  			mainGame->stACMessage->setText(text.data());
@@ -3691,7 +4688,7 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_CARD: {
-@@ -1473,7 +1523,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1473,7 +1534,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->showcarddif = 0;
  			mainGame->showcard = 1;
  			Play(SoundManager::SFX::ACTIVATE);
@@ -3700,7 +4697,35 @@ index 4d1fe74..41a8da9 100644
  			break;
  		}
  		case HINT_ZONE: {
-@@ -1932,11 +1982,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1774,6 +1835,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->btnEP->setEnabled(true);
+ 			mainGame->btnEP->setPressed(false);
+ 		}
++		if(mainGame->btnEP->isEnabled() && mainGame->btnEP->isVisible() && mainGame->CanReload()) { //BILEL&&YUGI v16: go to the Reload Phase yourself
++			mainGame->btnRP->setVisible(true);
++			mainGame->btnRP->setSubElement(true);
++			mainGame->btnRP->setEnabled(true);
++			mainGame->btnRP->setPressed(false);
++			mainGame->should_refresh_hands = true; //the phase buttons find their places again
++		}
+ 		return false;
+ 	}
+ 	case MSG_SELECT_IDLECMD: {
+@@ -1918,6 +1986,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->btnEP->setEnabled(true);
+ 			mainGame->btnEP->setPressed(false);
+ 		}
++		if(mainGame->btnEP->isEnabled() && mainGame->btnEP->isVisible() && mainGame->CanReload()) { //BILEL&&YUGI v16: go to the Reload Phase yourself
++			mainGame->btnRP->setVisible(true);
++			mainGame->btnRP->setSubElement(true);
++			mainGame->btnRP->setEnabled(true);
++			mainGame->btnRP->setPressed(false);
++			mainGame->should_refresh_hands = true; //the phase buttons find their places again
++		}
+ 		if (BufferIO::Read<uint8_t>(pbuf)) {
+ 			mainGame->btnShuffle->setVisible(true);
+ 		} else {
+@@ -1932,11 +2007,20 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		info.controler = mainGame->LocalPlayer(info.controler);
  		uint64_t desc = CompatRead<uint32_t, uint64_t>(pbuf);
  		std::wstring text;
@@ -3723,7 +4748,7 @@ index 4d1fe74..41a8da9 100644
  							   epro::sprintf(gDataManager->GetSysString(221), gDataManager->GetName(code), gDataManager->FormatLocation(info.location, info.sequence)),
  							   gDataManager->GetSysString(223));
  		} else {
-@@ -1951,6 +2010,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1951,6 +2035,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.highlighting_card = pcard;
  		}
  		mainGame->stQMessage->setText(text.data());
@@ -3731,7 +4756,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1960,6 +2020,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1960,6 +2045,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		mainGame->dField.highlighting_card = 0;
  		mainGame->stQMessage->setText(gDataManager->GetDesc(desc, mainGame->dInfo.compat_mode).data());
@@ -3739,7 +4764,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->PopupElement(mainGame->wQuery);
  		return false;
  	}
-@@ -1995,6 +2056,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -1995,6 +2081,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				return false;
  			}
  		}
@@ -3753,7 +4778,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->dField.ShowSelectOption(select_hint, false);
  		select_hint = 0;
  		return false;
-@@ -2036,10 +2104,24 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2036,10 +2129,24 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -3780,7 +4805,7 @@ index 4d1fe74..41a8da9 100644
  		if (panelmode) {
  			mainGame->wCardSelect->setText(text.data());
  			mainGame->dField.ShowSelectCard(select_ready);
-@@ -2117,8 +2199,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2117,8 +2224,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		std::sort(mainGame->dField.selectable_cards.begin(), mainGame->dField.selectable_cards.end(), ClientCard::client_card_sort);
  		PerformQueuedPanelConfirmIfDifferent(mainGame->dField.selectable_cards);
@@ -3790,7 +4815,7 @@ index 4d1fe74..41a8da9 100644
  		std::lock_guard<epro::mutex> lock(mainGame->gMutex);
  		select_hint = 0;
  		if (panelmode) {
-@@ -2238,12 +2319,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2238,12 +2344,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->dField.ShowChainCard();
  		} else {
  			if(!forced) {
@@ -3811,7 +4836,7 @@ index 4d1fe74..41a8da9 100644
  				mainGame->PopupElement(mainGame->wQuery);
  			}
  		}
-@@ -2626,6 +2712,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2626,6 +2737,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				pcard = mainGame->dField.GetCard(controller, location, sequence);
  			if (code != 0)
  				pcard->SetCode(code);
@@ -3825,7 +4850,7 @@ index 4d1fe74..41a8da9 100644
  			mainGame->AddLog(epro::format(L"*[{}]", gDataManager->GetName(code)), code);
  			if (location & (LOCATION_EXTRA | LOCATION_DECK) || location == 0) {
  				if(count == 1 && location != 0) {
-@@ -2650,6 +2743,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2650,6 +2768,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  					field_confirm.push_back(pcard);
  			}
  		}
@@ -3841,7 +4866,7 @@ index 4d1fe74..41a8da9 100644
  		if (field_confirm.size() > 0) {
  			std::map<ClientCard*, bool> public_status;
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
-@@ -2841,7 +2943,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2841,7 +2968,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		}
  		auto checkextra = [&buff, compat = mainGame->dInfo.compat_mode] (int idx, ClientCard* pcard) -> bool {
  			if(compat)
@@ -3850,16 +4875,17 @@ index 4d1fe74..41a8da9 100644
  			return buff.bitGet(idx);
  		};
  		auto lock = LockIf();
-@@ -2990,6 +3092,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -2990,6 +3117,9 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		mainGame->btnSP->setSubElement(false);
  		mainGame->btnPP->setVisible(false);
  		mainGame->btnPP->setSubElement(false);
++		mainGame->btnRP->setEnabled(false);
 +		mainGame->btnRP->setVisible(false);
 +		mainGame->btnRP->setSubElement(false);
  		mainGame->btnM1->setVisible(false);
  		mainGame->btnM1->setSubElement(false);
  		mainGame->btnBP->setVisible(false);
-@@ -3002,6 +3106,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3002,6 +3132,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			mainGame->btnDP->setVisible(true);
  			mainGame->btnSP->setVisible(true);
  			mainGame->btnPP->setVisible(true);
@@ -3867,7 +4893,7 @@ index 4d1fe74..41a8da9 100644
  			mainGame->btnM1->setVisible(true);
  			mainGame->btnBP->setVisible(true);
  			mainGame->btnBP->setPressed(false);
-@@ -3026,9 +3131,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3026,9 +3157,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		case PHASE_PYRAMID: //BILEL&&YUGI
  			event_string = L"Pyramid Phase";
  			mainGame->btnPP->setVisible(true);
@@ -3879,12 +4905,31 @@ index 4d1fe74..41a8da9 100644
 +			event_string = L"Reload Phase";
 +			mainGame->btnRP->setVisible(true);
 +			mainGame->btnRP->setSubElement(true); mainGame->phase_glow = mainGame->btnRP;
++			mainGame->btnRP->setPressed(true);
++			mainGame->btnRP->setEnabled(false);
 +			mainGame->showcardcode = 21;
 +			break;
  		case PHASE_STANDBY:
  			event_string = gDataManager->GetSysString(21).data();
  			mainGame->btnSP->setVisible(true);
-@@ -3134,7 +3245,15 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3094,6 +3233,16 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+ 			mainGame->dField.AddCard(pcard, current.controler, current.location, current.sequence);
+ 			if(!mainGame->dInfo.isCatchingUp) {
+ 				pcard->UpdateDrawCoordinates(true);
++				if(current.location == LOCATION_DECK && mainGame->side_count[current.controler] > 0) { //BILEL&&YUGI v16: a reloaded card flies from the Side Deck to the Main Deck
++					const auto* v = matManager.vSideDeck[current.controler];
++					pcard->curPos.set((v[0].Pos.X + v[3].Pos.X) / 2.f, (v[0].Pos.Y + v[3].Pos.Y) / 2.f, 0.3f);
++					pcard->mTransform.setTranslation(pcard->curPos);
++					pcard->curAlpha = 255;
++					mainGame->dField.FlyCard(pcard, gGameConfig->quick_animation ? 14.f : 24.f, 1.1f);
++					Play(SoundManager::SFX::DRAW);
++					mainGame->WaitFrameSignal(gGameConfig->quick_animation ? 10 : 16, lock);
++					return true;
++				}
+ 				pcard->curAlpha = 5;
+ 				int frames = 20;
+ 				if(gGameConfig->quick_animation)
+@@ -3134,7 +3283,17 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				ClientCard* pcard = mainGame->dField.GetCard(previous.controler, previous.location, previous.sequence);
  				pcard->py_from = pcard->IsPyramidHidden(); //BILEL&&YUGI: leaving the py zone
  				if(pcard->py_from && previous.controler <= 1)
@@ -3897,20 +4942,27 @@ index 4d1fe74..41a8da9 100644
 +					pcard->py_layer = pcard->py_slot = 0;
 +					pcard->py_known = 0;
 +				}
++				if(pcard->py && code && gDataManager->GetOtherSide(code)) //v16 [Bilel]: a double-sided card is visible in the Pyramid
++					pcard->py_known = code;
 +				const bool vexed = previous.location == LOCATION_DECK && ((current.location == LOCATION_MZONE && current.sequence >= 7) || (current.location == LOCATION_SZONE && current.sequence >= 8)); //a card is Vex-set
  				if (pcard->code != code && (code != 0 || current.location == LOCATION_EXTRA))
  					pcard->SetCode(code);
  				pcard->cHint = 0;
-@@ -3175,7 +3294,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3175,17 +3334,26 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  						}
  						//BILEL&&YUGI: Pyramid cards fly more slowly, one after the other
  						const bool py_move = pcard->py_from || pcard->IsPyramidHidden();
 -						const float py_frames = py_move ? (gGameConfig->quick_animation ? 12.0f : 24.0f) : 10.0f;
-+						const float py_frames = py_move ? (gGameConfig->quick_animation ? 12.0f : 24.0f) : vexed ? (gGameConfig->fast_messages ? 14.0f : 26.0f) : 10.0f;
++						const float py_frames = py_move ? (gGameConfig->quick_animation ? 12.0f : 24.0f) : vexed ? (gGameConfig->fast_messages ? 9.0f : 15.0f) : 10.0f;
  						if (current.location == LOCATION_HAND) {
  							for (const auto& hcard : mainGame->dField.hand[current.controler])
  								mainGame->dField.MoveCard(hcard, py_frames);
-@@ -3185,7 +3304,14 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+-						} else
++						} else if(vexed)
++							mainGame->dField.FlyCard(pcard, py_frames, 0.9f);
++						else
+ 							mainGame->dField.MoveCard(pcard, py_frames);
+ 						if(previous.location == LOCATION_HAND) {
  							for(const auto& hcard : mainGame->dField.hand[previous.controler])
  								mainGame->dField.MoveCard(hcard, 10);
  						}
@@ -3920,13 +4972,13 @@ index 4d1fe74..41a8da9 100644
 +							mainGame->frameSignal.Wait(lock);
 +							mainGame->VexArrival(current.controler, current.location, current.sequence);
 +							Play(SoundManager::SFX::VEX_LAND);
-+							mainGame->WaitMessage(10, lock);
++							mainGame->WaitMessage(4, lock);
 +						} else
 +							mainGame->WaitFrameSignal(py_move ? static_cast<int>(py_frames) + 4 : 5, lock);
  					}
  				}
  			} else if (!(previous.location & LOCATION_OVERLAY)) {
-@@ -3322,7 +3448,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3322,7 +3490,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			Play(SoundManager::SFX::SUMMON);
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3935,7 +4987,7 @@ index 4d1fe74..41a8da9 100644
  			mainGame->showcardcode = code;
  			mainGame->showcarddif = 0;
  			mainGame->showcardp = 0;
-@@ -3344,7 +3470,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3344,7 +3512,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			Play(SoundManager::SFX::SPECIAL_SUMMON);
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3944,7 +4996,7 @@ index 4d1fe74..41a8da9 100644
  			mainGame->showcardcode = code;
  			mainGame->showcarddif = 1;
  			mainGame->showcard = 5;
-@@ -3369,7 +3495,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3369,7 +3537,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		pcard->position = info.position;
  		if(!mainGame->dInfo.isCatchingUp) {
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
@@ -3953,7 +5005,7 @@ index 4d1fe74..41a8da9 100644
  			mainGame->dField.MoveCard(pcard, 10);
  			mainGame->WaitFrameSignal(11, lock);
  			mainGame->showcardcode = code;
-@@ -3452,7 +3578,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3452,7 +3620,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  	case MSG_CHAINED: {
  		const auto ct = BufferIO::Read<uint8_t>(pbuf);
  		auto lock = LockIf();
@@ -3962,7 +5014,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->dField.chains.push_back(mainGame->dField.current_chain);
  		if (ct > 1 && !mainGame->dInfo.isCatchingUp)
  			mainGame->WaitFrameSignal(20, lock);
-@@ -3462,6 +3588,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3462,6 +3630,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  	case MSG_CHAIN_SOLVING: {
  		const auto ct = BufferIO::Read<uint8_t>(pbuf);
  		auto lock = LockIf();
@@ -3971,7 +5023,7 @@ index 4d1fe74..41a8da9 100644
  		if(!mainGame->dInfo.isCatchingUp) {
  			if(mainGame->dField.last_chain)
  				mainGame->WaitFrameSignal(11, lock);
-@@ -3487,7 +3615,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3487,7 +3657,13 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  				target->is_showchaintarget = false;
  			chain.chain_card->is_showchaintarget = false;
  		}
@@ -3985,7 +5037,7 @@ index 4d1fe74..41a8da9 100644
  		return true;
  	}
  	case MSG_CHAIN_NEGATED:
-@@ -3534,6 +3668,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3534,6 +3710,8 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		for(uint32_t i = 0; i < count; ++i) {
  			CoreUtils::loc_info info = CoreUtils::ReadLocInfo(pbuf, mainGame->dInfo.compat_mode);
  			ClientCard* pcard = mainGame->dField.GetCard(mainGame->LocalPlayer(info.controler), info.location, info.sequence);
@@ -3994,7 +5046,7 @@ index 4d1fe74..41a8da9 100644
  			std::unique_lock<epro::mutex> lock(mainGame->gMutex);
  			pcard->is_highlighting = true;
  			if(mainGame->dInfo.curMsg == MSG_BECOME_TARGET)
-@@ -3804,12 +3940,11 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3804,12 +3982,11 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		float xd, yd;
  		if (!is_direct) {
  			mainGame->dField.attack_target = mainGame->dField.GetCard(info2.controler, info2.location, info2.sequence);
@@ -4009,7 +5061,7 @@ index 4d1fe74..41a8da9 100644
  			xd = 3.95f;
  			yd = (info1.controler == 0) ? -3.5f : 3.5f;
  		}
-@@ -3862,7 +3997,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -3862,7 +4039,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  		return true;
  	}
  	case MSG_ATTACK_DISABLED: {
@@ -4018,7 +5070,7 @@ index 4d1fe74..41a8da9 100644
  		return true;
  	}
  	case MSG_DAMAGE_STEP_START: {
-@@ -4242,6 +4377,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -4242,6 +4419,23 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  			push_range(LOCATION_EXTRA);
  			mainGame->dField.extra_p_count[p] = CompatRead<uint8_t, uint32_t>(pbuf);
  		}
@@ -4042,7 +5094,7 @@ index 4d1fe74..41a8da9 100644
  		mainGame->dInfo.startlp = std::max(mainGame->dInfo.lp[0], mainGame->dInfo.lp[1]);
  		mainGame->dField.RefreshAllCards();
  		const auto solving_chains = CompatRead<uint8_t, uint32_t>(pbuf);
-@@ -4279,7 +4431,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
+@@ -4279,7 +4473,7 @@ int DuelClient::ClientAnalyze(const uint8_t* msg, uint32_t len) {
  					mainGame->dField.current_chain.chain_pos.Y += chc * 0.25f;
  				mainGame->dField.chains.push_back(mainGame->dField.current_chain);
  			}
@@ -4051,17 +5103,17 @@ index 4d1fe74..41a8da9 100644
  			mainGame->dField.last_chain = true;
  		}
  		break;
-@@ -4617,7 +4769,7 @@ void DuelClient::BroadcastReply(evutil_socket_t fd, short events, void* arg) {
+@@ -4617,7 +4811,7 @@ void DuelClient::BroadcastReply(evutil_socket_t fd, short events, void* arg) {
  				return epro::format(L"MR {}", (rule == 0) ? 3 : rule);
  			};
  			auto GetIsCustom = [&packet,&rule, is_compact_mode] {
 -				static constexpr DeckSizes normal_sizes{ {40,60}, {0,15}, {0,15} };
-+				static constexpr DeckSizes normal_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
++				static constexpr DeckSizes normal_sizes{ {40,MAX_BIG_DECK}, {0,MAX_EXTRA_DECK}, {0,MAX_BIG_DECK} };
  				if(packet.host.draw_count == 1 && packet.host.start_hand == 5 && packet.host.start_lp == 8000
  				   && !packet.host.no_check_deck_content && !packet.host.no_shuffle_deck
  				   && (packet.host.duel_flag_low & DUEL_PSEUDO_SHUFFLE) == 0
 diff --git a/gframe/event_handler.cpp b/gframe/event_handler.cpp
-index 0dd71b1..ab0d6f8 100644
+index 0dd71b1..94339aa 100644
 --- a/gframe/event_handler.cpp
 +++ b/gframe/event_handler.cpp
 @@ -1,3 +1,4 @@
@@ -4114,7 +5166,19 @@ index 0dd71b1..ab0d6f8 100644
  				return true;
  			}
  			switch(id) {
-@@ -610,7 +635,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -156,6 +181,11 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 				mainGame->ZoomFieldView(1.0f / FIELD_ZOOM_STEP);
+ 				break;
+ 			}
++			case BUTTON_FIELD_ANGLE_UP:
++			case BUTTON_FIELD_ANGLE_DOWN: { //v16
++				mainGame->TurnFieldView(id == BUTTON_FIELD_ANGLE_UP ? 10 : -10);
++				break;
++			}
+ 			case BUTTON_FIELD_ZOOM_OUT: {
+ 				mainGame->ZoomFieldView(FIELD_ZOOM_STEP);
+ 				break;
+@@ -610,7 +640,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  						if(!remove[command_controler][i]->IsPyramidHidden()) //BILEL&&YUGI
  							selectable_cards.push_back(remove[command_controler][i]);
  					}
@@ -4123,7 +5187,24 @@ index 0dd71b1..ab0d6f8 100644
  					break;
  				}
  				case LOCATION_EXTRA: {
-@@ -928,12 +953,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -639,12 +669,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 				}
+ 				break;
+ 			}
++			case BUTTON_RP:
+ 			case BUTTON_EP: {
++				const bool direct = id == BUTTON_EP && mainGame->CanReload(); //without a Side Deck nothing changes: old engines and old duels work
+ 				if(mainGame->dInfo.curMsg == MSG_SELECT_BATTLECMD) {
+-					DuelClient::SetResponseI(3);
++					DuelClient::SetResponseI(direct ? 4 : 3);
+ 					DuelClient::SendResponse();
+ 				} else if(mainGame->dInfo.curMsg == MSG_SELECT_IDLECMD) {
+-					DuelClient::SetResponseI(7);
++					DuelClient::SetResponseI(direct ? 10 : 7);
+ 					DuelClient::SendResponse();
+ 				}
+ 				break;
+@@ -928,12 +960,14 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  					// draw selectable_cards[i + pos] in btnCardSelect[i]
  					curstring->enableOverrideColor(false);
  					// image
@@ -4142,7 +5223,7 @@ index 0dd71b1..ab0d6f8 100644
  					mainGame->btnCardSelect[i]->setRelativePosition(mainGame->Scale(30 + i * 125, 55, 30 + 120 + i * 125, 225));
  					// text
  					std::wstring text = L"";
-@@ -946,6 +973,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -946,6 +980,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  						else if(curcard->location == LOCATION_OVERLAY) {
  							text = epro::format(L"{}[{}]({})", gDataManager->FormatLocation(curcard->overlayTarget->location, curcard->overlayTarget->sequence),
  								curcard->overlayTarget->sequence + 1, curcard->sequence + 1);
@@ -4151,7 +5232,7 @@ index 0dd71b1..ab0d6f8 100644
  						} else if(curcard->location != 0) {
  							text = epro::format(L"{}[{}]", gDataManager->FormatLocation(curcard->location, curcard->sequence),
  								curcard->sequence + 1);
-@@ -991,16 +1020,18 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -991,16 +1027,18 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  					auto& curstring = mainGame->stDisplayPos[i];
  					// draw display_cards[i + pos] in btnCardDisplay[i]
  					curstring->enableOverrideColor(false);
@@ -4175,7 +5256,15 @@ index 0dd71b1..ab0d6f8 100644
  						text = epro::format(L"{}[{}]", gDataManager->FormatLocation(curcard->location, curcard->sequence),
  							curcard->sequence + 1);
  					}
-@@ -1033,6 +1064,10 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1026,6 +1064,7 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+ 						else
+ 							curstring->setBackgroundColor(skin::DUELFIELD_CARD_SELF_WINDOW_BACKGROUND_VAL);
+ 					}
++					mainGame->LabelNeutral(curcard, curstring);
+ 				}
+ 				break;
+ 			}
+@@ -1033,6 +1072,10 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  			break;
  		}
  		case irr::gui::EGET_EDITBOX_CHANGED: {
@@ -4186,7 +5275,7 @@ index 0dd71b1..ab0d6f8 100644
  			switch(id) {
  			case EDITBOX_ANCARD: {
  				UpdateDeclarableList();
-@@ -1061,8 +1096,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1061,8 +1104,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  				if(mcard) {
  					SetShowMark(mcard, true);
  					ShowCardInfoInList(mcard, mainGame->btnCardSelect[id - BUTTON_CARD_0], mainGame->wCardSelect);
@@ -4197,7 +5286,7 @@ index 0dd71b1..ab0d6f8 100644
  					} else {
  						if(mcard->cover)
  							mainGame->ShowCardInfo(mcard->cover, false, imgType::COVER);
-@@ -1077,8 +1112,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1077,8 +1120,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  				if(mcard) {
  					SetShowMark(mcard, true);
  					ShowCardInfoInList(mcard, mainGame->btnCardDisplay[id - BUTTON_DISPLAY_0], mainGame->wCardDisplay);
@@ -4208,7 +5297,7 @@ index 0dd71b1..ab0d6f8 100644
  					} else {
  						if(mcard->cover)
  							mainGame->ShowCardInfo(mcard->cover, false, imgType::COVER);
-@@ -1217,13 +1252,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1217,13 +1260,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  					break;
  				}
  				case LOCATION_REMOVED: {
@@ -4224,7 +5313,7 @@ index 0dd71b1..ab0d6f8 100644
  					break;
  				}
  				case LOCATION_EXTRA: {
-@@ -1261,13 +1296,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1261,13 +1304,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  					break;
  				}
  				case LOCATION_REMOVED: {
@@ -4240,7 +5329,7 @@ index 0dd71b1..ab0d6f8 100644
  					break;
  				}
  				case LOCATION_EXTRA: {
-@@ -1565,6 +1600,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1565,6 +1608,12 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  			break;
  		}
  		case irr::EMIE_MOUSE_MOVED: {
@@ -4253,7 +5342,7 @@ index 0dd71b1..ab0d6f8 100644
  			if(!mainGame->dInfo.isInDuel)
  				break;
  			bool should_show_tip = false;
-@@ -1618,8 +1659,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1618,8 +1667,8 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  			else if(mcard == hovered_card && mplayer == hovered_player) {
  				if(mainGame->stTip->isVisible()) {
  					should_show_tip = true;
@@ -4264,7 +5353,7 @@ index 0dd71b1..ab0d6f8 100644
  				}
  			}
  			if(mcard != hovered_card) {
-@@ -1681,12 +1722,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1681,12 +1730,13 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  									str.append(epro::format(L"\n{}{}", gDataManager->GetSysString(215), mcard->chValue));
  							}
  							for(auto iter = mcard->desc_hints.begin(); iter != mcard->desc_hints.end(); ++iter) {
@@ -4283,7 +5372,7 @@ index 0dd71b1..ab0d6f8 100644
  						}
  					} else {
  						should_show_tip = false;
-@@ -1708,28 +1750,39 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
+@@ -1708,28 +1758,43 @@ bool ClientField::OnEvent(const irr::SEvent& event) {
  					else
  						player_name = oppo[mainGame->dInfo.current_player[mplayer]];
  					for(const auto& hint : player_desc_hints[mplayer]) {
@@ -4315,6 +5404,10 @@ index 0dd71b1..ab0d6f8 100644
  		case irr::EMIE_MOUSE_WHEEL: {
 +			if(!mainGame->dInfo.isInDuel || !isroot || !mainGame->FieldRect().isPointInside({ event.MouseInput.X, event.MouseInput.Y }))
 +				break;
++			if(event.MouseInput.Shift) { //v16: the angle
++				mainGame->TurnFieldView(event.MouseInput.Wheel > 0 ? 5 : -5);
++				return true;
++			}
 +			const irr::core::vector2d<irr::s32> at(event.MouseInput.X, event.MouseInput.Y);
 +			mainGame->ZoomFieldView(std::pow(FIELD_ZOOM_STEP, -0.5f * event.MouseInput.Wheel), &at);
 +			return true;
@@ -4336,7 +5429,7 @@ index 0dd71b1..ab0d6f8 100644
  			break;
  		}
  		case irr::EMIE_LMOUSE_PRESSED_DOWN: {
-@@ -1880,6 +1933,15 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -1880,6 +1945,15 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  				stopPropagation = true;
  				return true;
  			}
@@ -4352,7 +5445,7 @@ index 0dd71b1..ab0d6f8 100644
  			switch(id) {
  			case BUTTON_CLEAR_LOG: {
  				mainGame->lstLog->clear();
-@@ -1898,6 +1960,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -1898,6 +1972,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  			case BUTTON_EXPAND_INFOBOX: {
  				mainGame->infosExpanded = mainGame->infosExpanded ? 0 : 1;
  				mainGame->btnExpandLog->setText(mainGame->infosExpanded ? gDataManager->GetSysString(2044).data() : gDataManager->GetSysString(2043).data());
@@ -4360,7 +5453,7 @@ index 0dd71b1..ab0d6f8 100644
  				mainGame->btnExpandChat->setText(mainGame->infosExpanded ? gDataManager->GetSysString(2044).data() : gDataManager->GetSysString(2043).data());
  				{
  					auto wInfosSize = mainGame->wInfos->getRelativePosition();
-@@ -1908,6 +1971,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -1908,6 +1983,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  				lstsSize.LowerRightCorner.Y = mainGame->ResizeY(300 - mainGame->Scale(7)) - mainGame->Scale(10);
  				mainGame->lstLog->setRelativePosition(lstsSize);
  				mainGame->lstChat->setRelativePosition(lstsSize);
@@ -4368,7 +5461,7 @@ index 0dd71b1..ab0d6f8 100644
  				return true;
  			}
  			case BUTTON_REPO_CHANGELOG:	{
-@@ -2011,6 +2075,10 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -2011,6 +2087,10 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  				gGameConfig->quick_animation = mainGame->tabSettings.chkQuickAnimation->isChecked();
  				return true;
  			}
@@ -4379,7 +5472,7 @@ index 0dd71b1..ab0d6f8 100644
  			case CHECKBOX_ALTERNATIVE_PHASE_LAYOUT: {
  				gGameConfig->alternative_phase_layout = mainGame->tabSettings.chkAlternativePhaseLayout->isChecked();
  				mainGame->SetPhaseButtons(true);
-@@ -2169,7 +2237,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -2169,7 +2249,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  		case irr::gui::EGET_TAB_CHANGED: {
  			if(event.GUIEvent.Caller == mainGame->wInfos) {
  				auto curTab = mainGame->wInfos->getTab(mainGame->wInfos->getActiveTab());
@@ -4388,7 +5481,7 @@ index 0dd71b1..ab0d6f8 100644
  					if(mainGame->infosExpanded == 1) {
  						auto wInfosSize = mainGame->wInfos->getRelativePosition();
  						wInfosSize.LowerRightCorner.X = mainGame->ResizeX(301);
-@@ -2339,6 +2407,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
+@@ -2339,6 +2419,7 @@ bool ClientField::OnCommonEvent(const irr::SEvent& event, bool& stopPropagation)
  				break;
  			}
  			case irr::EMIE_MOUSE_MOVED: {
@@ -4396,7 +5489,7 @@ index 0dd71b1..ab0d6f8 100644
  				if((buttonstates & 0xffff) && !event.MouseInput.ButtonStates) {
  					auto _event = event;
  					_event.MouseInput.ButtonStates = buttonstates & 0xffff;
-@@ -2535,10 +2604,26 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
+@@ -2535,10 +2616,34 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
  		}
  		hovered_location = 0;
  	} else {
@@ -4407,6 +5500,14 @@ index 0dd71b1..ab0d6f8 100644
  		const auto& boardx = coords.X;
  		const auto& boardy = coords.Y;
  		hovered_location = 0;
++		if(conti_act) { //v16: the spinning circle is asked first: nothing can lie on it
++			const auto* v = matManager.vFieldContiAct[three_columns];
++			if(boardx >= v[0].X - 0.1f && boardx <= v[1].X + 0.1f && boardy >= v[0].Y - 0.1f && boardy <= v[2].Y + 0.1f) {
++				hovered_controler = 0;
++				hovered_location = POSITION_HINT;
++				return;
++			}
++		}
 +		if(mainGame->HasMargin()) { //BILEL&&YUGI v16: the Phase cards and the Neutral card at the margin
 +			for(int p = 0; p < 2; ++p) {
 +				for(int seq = 6; seq < 8; ++seq) {
@@ -4423,7 +5524,25 @@ index 0dd71b1..ab0d6f8 100644
  		if(boardx >= matManager.getExtra()[0][0].Pos.X && boardx <= matManager.getExtra()[0][1].Pos.X) {
  			if(boardy >= matManager.getExtra()[0][0].Pos.Y && boardy <= matManager.getExtra()[0][2].Pos.Y) {
  				hovered_controler = 0;
-@@ -2843,11 +2928,11 @@ void ClientField::SetShowMark(ClientCard* pcard, bool enable) {
+@@ -2572,7 +2677,7 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
+ 			if(boardy >= matManager.getRemove()[1][2].Pos.Y && boardy <= matManager.getRemove()[1][0].Pos.Y) {
+ 				hovered_controler = 1;
+ 				hovered_location = LOCATION_REMOVED;
+-			} else if(boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
++			} else if(conti_act && boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
+ 				hovered_controler = 0;
+ 				hovered_location = POSITION_HINT;
+ 			} else if(boardy >= matManager.getSkill()[0][0].Pos.Y && boardy <= matManager.getSkill()[0][2].Pos.Y) {
+@@ -2588,7 +2693,7 @@ void ClientField::GetHoverField(const irr::core::vector2d<irr::s32>& mouse) {
+ 				hovered_controler = 1;
+ 				hovered_location = LOCATION_SZONE;
+ 				hovered_sequence = 7;
+-			} else if(boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
++			} else if(conti_act && boardy >= matManager.vFieldContiAct[three_columns][0].Y && boardy <= matManager.vFieldContiAct[three_columns][2].Y) {
+ 				hovered_controler = 0;
+ 				hovered_location = POSITION_HINT;
+ 			}
+@@ -2843,11 +2948,11 @@ void ClientField::SetShowMark(ClientCard* pcard, bool enable) {
  }
  void ClientField::ShowCardInfoInList(ClientCard* pcard, irr::gui::IGUIElement* element, irr::gui::IGUIElement* parent) {
  	std::wstring str(L"");
@@ -4439,7 +5558,7 @@ index 0dd71b1..ab0d6f8 100644
  	for(size_t i = 0; i < chains.size(); ++i) {
  		auto chit = chains[i];
 diff --git a/gframe/game.cpp b/gframe/game.cpp
-index 7285be4..d1d5fe4 100644
+index 7285be4..aaf1c51 100644
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
 @@ -94,6 +94,8 @@ Game::~Game() {
@@ -4477,18 +5596,26 @@ index 7285be4..d1d5fe4 100644
  	GameConfig::TextFont numfont{ gGameConfig->numfont, (uint8_t)Scale(16) };
  	numFont = irr::gui::CGUITTFont::createTTFont(env, numfont, fallbackFonts);
  	numfont.size = Scale(12);
-@@ -328,6 +344,10 @@ void Game::Initialize() {
+@@ -312,6 +328,7 @@ void Game::Initialize() {
+ 	imgCard->setImage(imageManager.tCover[0]);
+ 	imgCard->setScaleImage(true);
+ 	imgCard->setUseAlphaChannel(true);
++	CreateSideView(); //BILEL&&YUGI v16
+ 	//phase
+ 	wPhase = env->addStaticText(L"", Scale(480, 310, 855, 330));
+ 	wPhase->setVisible(false);
+@@ -328,6 +345,10 @@ void Game::Initialize() {
  	btnPP->setEnabled(false);
  	btnPP->setPressed(true);
  	btnPP->setVisible(false);
-+	btnRP = AlignElementWithParent(env->addButton(Scale(0, 0, 50, 20), wPhase, -1, L"\xff32\xff30")); //BILEL&&YUGI v14
++	btnRP = AlignElementWithParent(env->addButton(Scale(0, 0, 50, 20), wPhase, BUTTON_RP, L"\xff32\xff30")); //BILEL&&YUGI v14
 +	btnRP->setEnabled(false);
 +	btnRP->setPressed(true);
 +	btnRP->setVisible(false);
  	btnM1 = AlignElementWithParent(env->addButton(Scale(160, 0, 210, 20), wPhase, -1, L"\xff2d\xff11"));
  	btnM1->setEnabled(false);
  	btnM1->setPressed(true);
-@@ -396,34 +416,60 @@ void Game::Initialize() {
+@@ -396,34 +417,60 @@ void Game::Initialize() {
  		stACMessage->setOverrideColor(tmp_color);
  	stACMessage->setTextAlignment(irr::gui::EGUIA_CENTER, irr::gui::EGUIA_CENTER);
  	//yes/no (310)
@@ -4511,7 +5638,7 @@ index 7285be4..d1d5fe4 100644
  	defaultStrings.emplace_back(btnNo, 1214);
 +	vexui::ButtonFace::draw_icon = [this](wchar_t c, const irr::core::recti& dest, const irr::core::recti& clip) {
 +		static const epro::path_char* const NAMES[] = { EPRO_TEXT("manifest"), EPRO_TEXT("block"), EPRO_TEXT("chpos"), EPRO_TEXT("swap"), EPRO_TEXT("attack"), EPRO_TEXT("vexset"), EPRO_TEXT("leader"), EPRO_TEXT("pass"),
-+			EPRO_TEXT("back"), EPRO_TEXT("yes"), EPRO_TEXT("off"), EPRO_TEXT("build"), EPRO_TEXT("claim"), EPRO_TEXT("wait"), EPRO_TEXT("summa") };
++			EPRO_TEXT("back"), EPRO_TEXT("yes"), EPRO_TEXT("off"), EPRO_TEXT("build"), EPRO_TEXT("claim"), EPRO_TEXT("wait"), EPRO_TEXT("summa"), EPRO_TEXT("seal"), EPRO_TEXT("unseal"), EPRO_TEXT("awaken"), EPRO_TEXT("guard"), EPRO_TEXT("vcast"), EPRO_TEXT("turn") };
 +		static std::pair<irr::video::ITexture*, bool> all_pics[4][std::size(NAMES)]{};
 +		const int set = std::min(std::max(gGameConfig->symbol_set, 0), 3);
 +		auto& pics = all_pics[set];
@@ -4560,10 +5687,13 @@ index 7285be4..d1d5fe4 100644
  	scrOption->setLargeStep(1);
  	scrOption->setSmallStep(1);
  	scrOption->setMin(0);
-@@ -453,13 +499,18 @@ void Game::Initialize() {
+@@ -453,13 +500,21 @@ void Game::Initialize() {
  		btnPyZone[i]->setDrawBorder(false);
  		btnPyZone[i]->setVisible(false);
  	}
++	btnNeutral = env->addButton(irr::core::recti(0, 0, 10, 10), nullptr, -1, L""); //BILEL&&YUGI v16
++	btnNeutral->setDrawBorder(false);
++	btnNeutral->setVisible(false);
 +	for(auto& b : btnSideZone) { //BILEL&&YUGI v14: click zones of the Side Decks
 +		b = env->addButton(irr::core::recti(0, 0, 10, 10), nullptr, -1, L"");
 +		b->setDrawBorder(false);
@@ -4580,7 +5710,7 @@ index 7285be4..d1d5fe4 100644
  	wCardSelect = env->addWindow(Scale(320, 100, 1000, 400), false, L"");
  	wCardSelect->getCloseButton()->setVisible(false);
  	wCardSelect->setVisible(false);
-@@ -472,6 +523,18 @@ void Game::Initialize() {
+@@ -472,6 +527,18 @@ void Game::Initialize() {
  	}
  	scrCardList = env->addScrollBar(true, Scale(30, 235, 650, 255), wCardSelect, SCROLL_CARD_SELECT);
  	scrCardList->setLargeStep(scrCardList->getMax());
@@ -4599,7 +5729,7 @@ index 7285be4..d1d5fe4 100644
  	btnSelectOK = env->addButton(Scale(300, 265, 380, 290), wCardSelect, BUTTON_CARD_SEL_OK, gDataManager->GetSysString(1211).data());
  	defaultStrings.emplace_back(btnSelectOK, 1211);
  	//card display
-@@ -520,6 +583,9 @@ void Game::Initialize() {
+@@ -520,6 +587,9 @@ void Game::Initialize() {
  	defaultStrings.emplace_back(wANRace, 563);
  	wANRace->getCloseButton()->setVisible(false);
  	wANRace->setVisible(false);
@@ -4609,7 +5739,7 @@ index 7285be4..d1d5fe4 100644
  	{
  		auto tmpPanel = irr::gui::Panel::addPanel(env, wANRace, -1, wANRace->getClientRect(), true, false);
  		auto crPanel = tmpPanel->getSubpanel();
-@@ -531,7 +597,7 @@ void Game::Initialize() {
+@@ -531,7 +601,7 @@ void Game::Initialize() {
  		}
  	}
  	//selection hint
@@ -4618,7 +5748,7 @@ index 7285be4..d1d5fe4 100644
  	stHintMsg->setBackgroundColor(skin::DUELFIELD_TOOLTIP_TEXT_BACKGROUND_COLOR_VAL);
  	tmp_color = skin::DUELFIELD_TOOLTIP_TEXT_COLOR_VAL;
  	if(tmp_color != 0)
-@@ -870,15 +936,15 @@ void Game::Initialize() {
+@@ -870,15 +940,15 @@ void Game::Initialize() {
  	ebChatInput = env->addEditBox(L"", Scale(3, 2, 710, 22), true, wChat, EDITBOX_CHAT);
  	ebChatInput->setAlignment(irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_LOWERRIGHT, irr::gui::EGUIA_UPPERLEFT, irr::gui::EGUIA_LOWERRIGHT);
  	//swap
@@ -4638,7 +5768,7 @@ index 7285be4..d1d5fe4 100644
  	defaultStrings.emplace_back(btnChainWhenAvail, 1294);
  	btnChainIgnore->setIsPushButton(true);
  	btnChainAlways->setIsPushButton(true);
-@@ -888,30 +954,37 @@ void Game::Initialize() {
+@@ -888,30 +958,41 @@ void Game::Initialize() {
  	btnChainWhenAvail->setVisible(false);
  	//shuffle
  	btnShuffle = AlignElementWithParent(env->addButton(Scale(0, 0, 50, 20), wPhase, BUTTON_CMD_SHUFFLE, gDataManager->GetSysString(1307).data()));
@@ -4671,15 +5801,20 @@ index 7285be4..d1d5fe4 100644
 +	btnFieldZoomIn = AlignElementWithParent(env->addButton(Scale(205, 84, 233, 104), 0, BUTTON_FIELD_ZOOM_IN, L"+"));
 +	btnFieldZoomOut = AlignElementWithParent(env->addButton(Scale(236, 84, 264, 104), 0, BUTTON_FIELD_ZOOM_OUT, L"-"));
 +	btnFieldViewAll = AlignElementWithParent(env->addButton(Scale(267, 84, 295, 104), 0, BUTTON_FIELD_VIEW_ALL, L"All"));
-+	btnFieldViewMe = AlignElementWithParent(env->addButton(Scale(205, 107, 248, 127), 0, BUTTON_FIELD_VIEW_ME, L"Me"));
-+	btnFieldViewOpp = AlignElementWithParent(env->addButton(Scale(252, 107, 295, 127), 0, BUTTON_FIELD_VIEW_OPP, L"Opp"));
++	btnFieldViewMe = AlignElementWithParent(env->addButton(Scale(205, 107, 233, 127), 0, BUTTON_FIELD_VIEW_ME, L"Me"));
++	btnFieldViewOpp = AlignElementWithParent(env->addButton(Scale(236, 107, 264, 127), 0, BUTTON_FIELD_VIEW_OPP, L"Opp"));
 +	btnFieldZoomIn->setToolTipText(L"Zoom in (or turn the mouse wheel on the field)");
 +	btnFieldZoomOut->setToolTipText(L"Zoom out (or turn the mouse wheel on the field)");
  	btnFieldViewMe->setToolTipText(L"Focus on my side of the field");
  	btnFieldViewOpp->setToolTipText(L"Focus on the opponent's side of the field");
 -	btnFieldViewAll->setToolTipText(L"See the whole field");
+-	for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll })
 +	btnFieldViewAll->setToolTipText(L"See the whole field. Zoomed in: hold the wheel button and move the mouse to move the field");
- 	for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll })
++	btnFieldAngleUp = AlignElementWithParent(env->addButton(Scale(267, 107, 280, 127), 0, BUTTON_FIELD_ANGLE_UP, L"\u2191")); //v16
++	btnFieldAngleDown = AlignElementWithParent(env->addButton(Scale(282, 107, 295, 127), 0, BUTTON_FIELD_ANGLE_DOWN, L"\u2193"));
++	btnFieldAngleUp->setToolTipText(L"View angle: lower (or Shift + mouse wheel)");
++	btnFieldAngleDown->setToolTipText(L"View angle: higher (or Shift + mouse wheel)");
++	for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll, btnFieldAngleUp, btnFieldAngleDown })
  		btn->setVisible(false);
  	//restart single
 -	btnRestartSingle = AlignElementWithParent(env->addButton(Scale(205, 50, 295, 90), 0, BUTTON_RESTART_SINGLE, gDataManager->GetSysString(1366).data()));
@@ -4687,7 +5822,7 @@ index 7285be4..d1d5fe4 100644
  	defaultStrings.emplace_back(btnRestartSingle, 1366);
  	btnRestartSingle->setVisible(false);
  	//tip
-@@ -1523,6 +1596,14 @@ void Game::PopulateTabSettingsWindow() {
+@@ -1523,6 +1604,14 @@ void Game::PopulateTabSettingsWindow() {
  		btnExpandLog = env->addButton(Scale(40, 300, 140, 325), tabLog, BUTTON_EXPAND_INFOBOX, gDataManager->GetSysString(2043).data());
  		defaultStrings.emplace_back(btnExpandLog, 2043);
  	}
@@ -4702,7 +5837,7 @@ index 7285be4..d1d5fe4 100644
  	//chat
  	{
  		tabChat = wInfos->addTab(gDataManager->GetSysString(1279).data());
-@@ -1559,6 +1640,11 @@ void Game::PopulateTabSettingsWindow() {
+@@ -1559,6 +1648,11 @@ void Game::PopulateTabSettingsWindow() {
  		tabSettings.chkQuickAnimation = env->addCheckBox(gGameConfig->quick_animation, GetNextRect(), tabPanel, CHECKBOX_QUICK_ANIMATION, gDataManager->GetSysString(1299).data());
  		menuHandler.MakeElementSynchronized(tabSettings.chkQuickAnimation);
  		defaultStrings.emplace_back(tabSettings.chkQuickAnimation, 1299);
@@ -4714,7 +5849,7 @@ index 7285be4..d1d5fe4 100644
  		tabSettings.chkTopdown = env->addCheckBox(gGameConfig->topdown_view, GetNextRect(), tabPanel, CHECKBOX_TOPDOWN, gDataManager->GetSysString(2093).data());
  		menuHandler.MakeElementSynchronized(tabSettings.chkTopdown);
  		defaultStrings.emplace_back(tabSettings.chkTopdown, 2093);
-@@ -1744,6 +1830,8 @@ void Game::PopulateSettingsWindow() {
+@@ -1744,6 +1838,8 @@ void Game::PopulateSettingsWindow() {
  		gSettings.chkQuickAnimation = env->addCheckBox(gGameConfig->quick_animation, GetNextRect(), sPanel, CHECKBOX_QUICK_ANIMATION, gDataManager->GetSysString(1299).data());
  		menuHandler.MakeElementSynchronized(gSettings.chkQuickAnimation);
  		defaultStrings.emplace_back(gSettings.chkQuickAnimation, 1299);
@@ -4723,7 +5858,7 @@ index 7285be4..d1d5fe4 100644
  
  		gSettings.chkTopdown = env->addCheckBox(gGameConfig->topdown_view, GetNextRect(), sPanel, CHECKBOX_TOPDOWN, gDataManager->GetSysString(2093).data());
  		menuHandler.MakeElementSynchronized(gSettings.chkTopdown);
-@@ -1972,49 +2060,6 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
+@@ -1972,53 +2068,8 @@ static inline irr::core::matrix4 BuildProjectionMatrix(irr::f32 left, irr::f32 r
  	return mProjection;
  }
  
@@ -4771,9 +5906,14 @@ index 7285be4..d1d5fe4 100644
 -	view_idx = -1;
 -}
  irr::core::vector3df getUpVector() {
- 	if(gGameConfig->topdown_view)
- 		return { 0.f, -1.f, 0.f };
-@@ -2046,7 +2091,7 @@ bool Game::MainLoop() {
+-	if(gGameConfig->topdown_view)
+-		return { 0.f, -1.f, 0.f };
+-	return { 0.f, 0.f, 1.f };
++	return { 0.f, -1.f, 0.f }; //BILEL&&YUGI v16: good for every angle from 0 to 65 degrees
+ }
+ 
+ static const auto defaultProjection = BuildProjectionMatrix(CAMERA_LEFT, CAMERA_RIGHT);
+@@ -2046,7 +2097,7 @@ bool Game::MainLoop() {
  	current_topdown = gGameConfig->topdown_view;
  	current_keep_aspect_ratio = gGameConfig->keep_aspect_ratio;
  
@@ -4782,7 +5922,7 @@ index 7285be4..d1d5fe4 100644
  	UpdateCameraPosition();
  
  	smgr->setAmbientLight(irr::video::SColorf(1.0f, 1.0f, 1.0f));
-@@ -2157,6 +2202,32 @@ bool Game::MainLoop() {
+@@ -2157,6 +2208,35 @@ bool Game::MainLoop() {
  		atkdy = (float)sin(atkframe);
  		driver->beginScene(true, true, irr::video::SColor(0, 0, 0, 0));
  		gMutex.lock();
@@ -4790,15 +5930,16 @@ index 7285be4..d1d5fe4 100644
 +		{
 +			static bool was_in_duel = false, was_topdown = false;
 +			const auto old_key = view_key;
-+			if((dInfo.isInDuel && !was_in_duel) || was_topdown != gGameConfig->topdown_view) {
++			if(dInfo.isInDuel && !was_in_duel) {
 +				view_key = 0;
 +				view_idx = 0;
 +				view_drag = false;
 +			}
 +			was_in_duel = dInfo.isInDuel;
 +			was_topdown = gGameConfig->topdown_view;
++			const bool stepped = StepFieldView(delta_time);
 +			UpdateViewPresets();
-+			if(StepFieldView(delta_time) || old_key != view_key || view_key == 0 || should_refresh_hands) {
++			if(stepped || old_key != view_key || view_key == 0 || should_refresh_hands) {
 +				camera->setPosition(getPosition());
 +				camera->setTarget(getTarget());
 +				camera->setUpVector(getUpVector());
@@ -4809,13 +5950,15 @@ index 7285be4..d1d5fe4 100644
 +					ResizePhaseButtons();
 +				}
 +			}
-+			for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll })
++			btnFieldAngleDown->setEnabled(ViewAngle() > 0);
++			btnFieldAngleUp->setEnabled(ViewAngle() < 60);
++			for(auto* btn : { btnFieldZoomIn, btnFieldZoomOut, btnFieldViewMe, btnFieldViewOpp, btnFieldViewAll, btnFieldAngleUp, btnFieldAngleDown })
 +				btn->setVisible(dInfo.isInDuel);
 +		}
  		if(dInfo.isInDuel) {
  			if(dInfo.isReplay)
  				discord.UpdatePresence(DiscordWrapper::REPLAY);
-@@ -2188,6 +2259,7 @@ bool Game::MainLoop() {
+@@ -2188,6 +2268,7 @@ bool Game::MainLoop() {
  			DrawBackGround();
  			DrawCards();
  			DrawMisc();
@@ -4823,7 +5966,7 @@ index 7285be4..d1d5fe4 100644
  			smgr->drawAll();
  			driver->setMaterial(irr::video::IdentityMaterial);
  			ClearZBuffer(driver);//Without this, "animations" are drawn behind everything
-@@ -2210,41 +2282,6 @@ bool Game::MainLoop() {
+@@ -2210,41 +2291,6 @@ bool Game::MainLoop() {
  			gSoundManager->PlayBGM(SoundManager::BGM::MENU, gGameConfig->loopMusic);
  			DrawBackImage(imageManager.tBackGround_menu, resized);
  		}
@@ -4865,7 +6008,7 @@ index 7285be4..d1d5fe4 100644
  		if(current_topdown != gGameConfig->topdown_view || current_keep_aspect_ratio != gGameConfig->keep_aspect_ratio) {
  			if(std::exchange(gGameConfig->topdown_view, current_topdown) != gGameConfig->topdown_view)
  				UpdateCameraPosition();
-@@ -3011,6 +3048,7 @@ void Game::ShowCardInfo(uint32_t code, bool resize, imgType type) {
+@@ -3011,6 +3057,7 @@ void Game::ShowCardInfo(uint32_t code, bool resize, imgType type) {
  		} else
  			stDataInfo->setText(L"");
  	}
@@ -4873,7 +6016,7 @@ index 7285be4..d1d5fe4 100644
  	RefreshCardInfoTextPositions();
  	stText->setText(gDataManager->GetText(code).data());
  }
-@@ -3157,6 +3195,7 @@ void Game::CloseDuelWindow() {
+@@ -3157,6 +3204,7 @@ void Game::CloseDuelWindow() {
  	wPhase->setVisible(false);
  	wPosSelect->setVisible(false);
  	wQuery->setVisible(false);
@@ -4881,7 +6024,7 @@ index 7285be4..d1d5fe4 100644
  	wReplayControl->setVisible(false);
  	wFileSave->setVisible(false);
  	stHintMsg->setVisible(false);
-@@ -3341,59 +3380,6 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
+@@ -3341,59 +3389,6 @@ int Game::GetMasterRule(uint64_t param, uint32_t forbidden, int* truerule) {
  	else
  		return 2;
  }
@@ -4941,7 +6084,7 @@ index 7285be4..d1d5fe4 100644
  //the rectangle of the info box of a player (same height rule as the drawing code)
  irr::core::recti Game::PlayerBoxRect(int pl) {
  	const auto& self = dInfo.isTeam1 ? dInfo.selfnames : dInfo.opponames;
-@@ -3403,69 +3389,12 @@ irr::core::recti Game::PlayerBoxRect(int pl) {
+@@ -3403,69 +3398,12 @@ irr::core::recti Game::PlayerBoxRect(int pl) {
  	const int h = 24 + 16 * rows + (show_time ? 16 : 2);
  	return pl == 0 ? Resize(304, 3, 456, 3 + h) : Resize(866, 3, 1018, 3 + h);
  }
@@ -5012,7 +6155,7 @@ index 7285be4..d1d5fe4 100644
  		btnM1->setVisible(gGameConfig->alternative_phase_layout || btnM1->isSubElement());
  		btnM2->setVisible(gGameConfig->alternative_phase_layout || btnM2->isSubElement());
  		btnBP->setVisible(gGameConfig->alternative_phase_layout || btnBP->isSubElement());
-@@ -3489,6 +3418,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3489,6 +3427,7 @@ void Game::SetPhaseButtons(bool visibility) {
  			btnM1->setRelativePosition({ 0, 80, 50, 100 });
  			btnBP->setRelativePosition({ 0, 120, 50, 140 });
  			btnM2->setRelativePosition({ 0, 160, 50, 180 });
@@ -5020,7 +6163,7 @@ index 7285be4..d1d5fe4 100644
  			btnEP->setRelativePosition({ 0, 200, 50, 220 });
  			btnShuffle->setRelativePosition({ 0, 240, 50, 260 });
  			return;
-@@ -3503,6 +3433,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3503,6 +3442,7 @@ void Game::SetPhaseButtons(bool visibility) {
  				btnM1->setRelativePosition({ 160, 20, 210, 40 });
  				btnBP->setRelativePosition({ 160, 20, 210, 40 });
  				btnM2->setRelativePosition({ 160, 20, 210, 40 });
@@ -5028,7 +6171,7 @@ index 7285be4..d1d5fe4 100644
  				btnEP->setRelativePosition({ 310, 0, 360, 20 });
  				return;
  			}
-@@ -3513,6 +3444,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3513,6 +3453,7 @@ void Game::SetPhaseButtons(bool visibility) {
  			btnM1->setRelativePosition({ 130, 0, 180, 20 });
  			btnBP->setRelativePosition({ 195, 0, 245, 20 });
  			btnM2->setRelativePosition({ 195, 0, 245, 20 });
@@ -5036,7 +6179,7 @@ index 7285be4..d1d5fe4 100644
  			btnEP->setRelativePosition({ 260, 0, 310, 20 });
  			return;
  		}
-@@ -3525,6 +3457,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3525,6 +3466,7 @@ void Game::SetPhaseButtons(bool visibility) {
  			btnM1->setRelativePosition({ 160, 0, 210, 20 });
  			btnBP->setRelativePosition({ 160, 0, 210, 20 });
  			btnM2->setRelativePosition({ 160, 0, 210, 20 });
@@ -5044,7 +6187,7 @@ index 7285be4..d1d5fe4 100644
  			return;
  		}
  		btnSP->setRelativePosition({ 65, 0, 115, 20 });
-@@ -3532,6 +3465,7 @@ void Game::SetPhaseButtons(bool visibility) {
+@@ -3532,6 +3474,7 @@ void Game::SetPhaseButtons(bool visibility) {
  		btnM1->setRelativePosition({ 130, 0, 180, 20 });
  		btnBP->setRelativePosition({ 195, 0, 245, 20 });
  		btnM2->setRelativePosition({ 260, 0, 310, 20 });
@@ -5052,7 +6195,7 @@ index 7285be4..d1d5fe4 100644
  	};
  	UpdatePhaseButtons();
  	ResizePhaseButtons();
-@@ -3901,7 +3835,7 @@ void Game::OnResize() {
+@@ -3901,7 +3844,7 @@ void Game::OnResize() {
  	wHand->setRelativePosition(ResizeWin(500, 450, 825, 605));
  	wFTSelect->setRelativePosition(ResizeWin(550, 240, 780, 340));
  	SetMessageWindow();
@@ -5061,7 +6204,7 @@ index 7285be4..d1d5fe4 100644
  	wOptions->setRelativePosition(ResizeWinFromCenter(0, 0, wOptions->getRelativePosition().getWidth(), wOptions->getRelativePosition().getHeight(), 135));
  	wPosSelect->setRelativePosition(ResizeWin(340, 200, 935, 410));
  	wCardSelect->setRelativePosition(ResizeWin(320, 100, 1000, 400));
-@@ -3911,7 +3845,7 @@ void Game::OnResize() {
+@@ -3911,7 +3854,7 @@ void Game::OnResize() {
  	wANAttribute->setRelativePosition(ResizeWin(500, 200, 830, 285));
  	wANRace->setRelativePosition(ResizeWin(480, 200, 850, 410));
  	wFileSave->setRelativePosition(ResizeWin(510, 200, 820, 320));
@@ -5070,7 +6213,7 @@ index 7285be4..d1d5fe4 100644
  
  	ResizeCardinfoWindow(gGameConfig->keep_cardinfo_aspect_ratio);
  	for(auto& window : repoInfoGui) {
-@@ -3934,6 +3868,8 @@ void Game::OnResize() {
+@@ -3934,6 +3877,8 @@ void Game::OnResize() {
  
  	lstLog->setRelativePosition(lstsSize);
  	lstChat->setRelativePosition(lstsSize);
@@ -5080,7 +6223,7 @@ index 7285be4..d1d5fe4 100644
  	imageManager.ClearTexture(true);
  	btnPSAD->setImage(imageManager.tCover[0]);
 diff --git a/gframe/game.h b/gframe/game.h
-index 445f2fe..7b49259 100644
+index 445f2fe..75cce67 100644
 --- a/gframe/game.h
 +++ b/gframe/game.h
 @@ -1,3 +1,5 @@
@@ -5128,9 +6271,12 @@ index 445f2fe..7b49259 100644
  	irr::gui::IGUIButton* btnPyZone[2]; //BILEL&&YUGI: clickable py zone of each player (0 = local player)
  	irr::gui::IGUIWindow* wPyramid; //BILEL&&YUGI: window showing the Pyramid layers
  	irr::gui::IGUIButton* btnPyClose;
-@@ -521,26 +511,15 @@ struct game_field_elements {
+@@ -520,27 +510,19 @@ struct game_field_elements {
+ 	irr::gui::IGUIButton* btnFieldViewMe;
  	irr::gui::IGUIButton* btnFieldViewOpp;
  	irr::gui::IGUIButton* btnFieldViewAll;
++	irr::gui::IGUIButton* btnFieldAngleUp;
++	irr::gui::IGUIButton* btnFieldAngleDown;
  	irr::gui::IGUIButton* phase_glow{ nullptr }; //BILEL&&YUGI: the button of the CURRENT phase (set by MSG_NEW_PHASE), the only one that glows
 -	//the three views (All / Me / Opp) SOLVED at run time for the real window size, the topdown option and the aspect ratio option
 -	float view_zoom[3]{ 1.073f, 0.80f, 0.80f };
@@ -5155,6 +6301,7 @@ index 445f2fe..7b49259 100644
 -	float HandDepthScale() const;
 -	//0 in the "All" view ... 1 when zoomed in: how much the OPPONENT'S hand is pushed up out of the screen (only a strip of the cards stays visible)
 -	float HandPeek() const { return std::min(std::max((ViewAllZoom() - field_zoom) / (ViewAllZoom() * 0.25f), 0.0f), 1.0f); }
++	float field_tilt{ -1.f }, field_tilt_goal{ -1.f }, view_tilt{ -1.f }; //v16: angle of the camera (radians, 0 = from above), -1 = not read from the settings yet
 +	float field_zoom{ 1.f }, field_cx{ 0.f }, field_cy{ 0.f };
 +	float field_zoom_goal{ 1.f }, field_cx_goal{ 0.f }, field_cy_goal{ 0.f };
 +	bool view_moved{ false };
@@ -5163,7 +6310,7 @@ index 445f2fe..7b49259 100644
  	//restart
  	irr::gui::IGUIButton* btnRestartSingle;
  	//swap
-@@ -586,9 +565,93 @@ public:
+@@ -586,14 +568,118 @@ public:
  	void DrawPyramidZones(); //BILEL&&YUGI
  	void DrawPyramidWindow(); //BILEL&&YUGI
  	void OpenPyramidWindow(int p); //BILEL&&YUGI
@@ -5173,10 +6320,20 @@ index 445f2fe..7b49259 100644
 +	void PyramidHint(uint64_t data);
 +	//BILEL&&YUGI v14: the Side Deck in the duel, bilelyugi_side.cpp
 +	int side_count[2]{};
++	uint8_t vex_mark[2][13]{}; //v16: 1 awake, 2 sealed
 +	bool side_seen{ false };
 +	std::vector<uint32_t> side_codes; //my cards
 +	std::vector<std::shared_ptr<ClientCard>> side_view;
 +	irr::gui::IGUIButton* btnSideZone[2]{};
++	//v16: the Neutral pile: the same cards for both players
++	struct NeutralCard { uint32_t code; uint8_t users; }; //users: bit 0 = I can use it now, bit 1 = the opponent can
++	std::vector<NeutralCard> neutral_pile, neutral_next;
++	bool neutral_seen{ false };
++	irr::gui::IGUIButton* btnNeutral{ nullptr };
++	void NeutralHint(uint64_t data);
++	void OpenNeutralList();
++	bool LabelNeutral(const ClientCard* card, irr::gui::IGUIStaticText* label);
++	bool NeutralClick(const ClientCard* card);
 +	void SideHint(uint64_t data);
 +	//BILEL&&YUGI v15: the spread deck (bilelyugi_spread.cpp)
 +	bool field_art{ false }; //the art of a Field Spell covers the mat now: the Vex zones are glass
@@ -5232,7 +6389,7 @@ index 445f2fe..7b49259 100644
 +	irr::gui::IGUIButton *btnSymbolSet{ nullptr }, *btnTestSound{ nullptr };
 +	uint32_t turn_since{ 0 }; int turn_shown{ 0 };
 +	//BILEL&&YUGI: the duel log, bilelyugi_log.cpp
-+	struct DuelLogEntry { int kind, who, link, count; uint32_t code; irr::video::SColor color; std::wstring title, detail; }; //kind 0 turn, 1 phase, 2 card, 3 line without card
++	struct DuelLogEntry { int kind, who, link, count; uint32_t code; irr::video::SColor color; std::wstring title, detail; std::vector<std::wstring> lines{}; int lines_w{ 0 }; }; //kind 0 turn, 1 phase, 2 card, 3 line without card, 4 a sentence on several lines
 +	struct LogMove { uint32_t code; int who; std::wstring from, to, title; uint32_t color; };
 +	std::vector<DuelLogEntry> duelLog;
 +	std::vector<LogMove> log_moves;
@@ -5258,7 +6415,23 @@ index 445f2fe..7b49259 100644
  	void ShowElement(irr::gui::IGUIElement* element, int autoframe = 0);
  	void HideElement(irr::gui::IGUIElement* element, bool set_action = false);
  	void PopupElement(irr::gui::IGUIElement* element, int hideframe = 0);
-@@ -628,10 +691,33 @@ public:
++	void CenterOnBoard(irr::gui::IGUIElement* element); //BILEL&&YUGI v16
++	bool CanReload() const;
++	void NameSides();
++	class SideView* sideView{ nullptr }; //v16: the other side of a double-sided card, in the corner of the card picture
++	void CreateSideView();
++	void DrawSideView(const irr::core::recti& area, const irr::core::recti& clip);
++	void TurnShownCard();
++	void SetViewAngle(int degrees);
++	void TurnFieldView(int degrees) { SetViewAngle(ViewAngle() + degrees); }
++	int ViewAngle() const;
+ 	void WaitFrameSignal(int frame, std::unique_lock<epro::mutex>& _lck);
+-	void DrawThumb(const CardDataC* cp, irr::core::vector2di pos, LFList* lflist, bool drag = false, const irr::core::recti* cliprect = nullptr, bool loadimage = true);
++	void DrawThumb(const CardDataC* cp, irr::core::vector2di pos, LFList* lflist, bool drag = false, const irr::core::recti* cliprect = nullptr, bool loadimage = true, float size_k = 1.f);
+ 	void DrawDeckBd();
+ 	void SaveConfig();
+ 	struct RepoGui {
+@@ -628,10 +714,33 @@ public:
  	void UpdateExtraRules(bool set = false);
  	int GetMasterRule(uint64_t param, uint32_t forbidden = 0, int* truerule = 0);
  	void ResizePhaseButtons();
@@ -5293,7 +6466,7 @@ index 445f2fe..7b49259 100644
  	void SetPhaseButtons(bool visibility = false);
  	void SetMessageWindow();
  	void ResizeCardinfoWindow(bool keep_ratio);
-@@ -791,6 +877,9 @@ public:
+@@ -791,6 +900,9 @@ public:
  	irr::gui::CGUITTFont* numFont;
  	irr::gui::CGUITTFont* adFont;
  	irr::gui::CGUITTFont* lpcFont;
@@ -5303,7 +6476,7 @@ index 445f2fe..7b49259 100644
  	std::map<irr::gui::CGUIImageButton*, uint32_t> imageLoading;
  	//hint text
  	irr::gui::IGUIStaticText* stHintMsg;
-@@ -838,7 +927,6 @@ extern Game* mainGame;
+@@ -838,7 +950,6 @@ extern Game* mainGame;
  //BILEL&&YUGI Stage B: current camera position / target (game.cpp)
  irr::core::vector3df getPosition();
  irr::core::vector3df getTarget();
@@ -5311,7 +6484,7 @@ index 445f2fe..7b49259 100644
  irr::core::vector3df getUpVector();
  
  template<typename T>
-@@ -895,8 +983,6 @@ constexpr float FIELD_X = 4.2f;
+@@ -895,8 +1006,6 @@ constexpr float FIELD_X = 4.2f;
  constexpr float FIELD_Y = 8.0f;
  constexpr float FIELD_Z = 7.8f;
  constexpr float FIELD_ANGLE = 0.798055715f; //(std::atan(FIELD_Y / FIELD_Z))
@@ -5321,13 +6494,17 @@ index 445f2fe..7b49259 100644
  constexpr float CAMERA_LEFT = -0.8227f; //BILEL&&YUGI: was -0.90: the board is centred in the free part of the window (right of the 400 px card panel), x = 883 of 1366
  constexpr float CAMERA_RIGHT = 0.45f;
 diff --git a/gframe/game_config.cpp b/gframe/game_config.cpp
-index f03b08c..47c27cb 100644
+index f03b08c..b341090 100644
 --- a/gframe/game_config.cpp
 +++ b/gframe/game_config.cpp
-@@ -16,6 +16,11 @@ GameConfig::GameConfig() {
+@@ -16,6 +16,15 @@ GameConfig::GameConfig() {
  	Load(epro::format("{}/system.conf", porting::internal_storage));
  #endif
  	Load(EPRO_TEXT("./config/system.conf"));
++	if(!extra_25) { //BILEL&&YUGI v16: Extra Deck up to 25
++		extra_25 = true;
++		if(maxExtraDeckSize == 15) maxExtraDeckSize = 25;
++	}
 +	if(!big_decks) { //BILEL&&YUGI v14: Main Deck and Side Deck up to 120. The limits saved by an older version are raised one time
 +		big_decks = true;
 +		if(maxMainDeckSize == 60) maxMainDeckSize = 120;
@@ -5337,10 +6514,10 @@ index f03b08c..47c27cb 100644
  		{
  			FileStream conf_file{ EPRO_TEXT("./config/configs.json"), FileStream::in };
 diff --git a/gframe/game_config.inl b/gframe/game_config.inl
-index ba93e42..bd57e01 100644
+index ba93e42..029f2ca 100644
 --- a/gframe/game_config.inl
 +++ b/gframe/game_config.inl
-@@ -60,6 +60,9 @@ OPTION_ALIASED(bool, chkHideHintButton, hide_hint_button, true)
+@@ -60,8 +60,12 @@ OPTION_ALIASED(bool, chkHideHintButton, hide_hint_button, true)
  OPTION_ALIASED(bool, chkAutoRPS, auto_rps, false)
  OPTION(bool, draw_field_spell, true)
  OPTION(bool, quick_animation, false)
@@ -5349,15 +6526,22 @@ index ba93e42..bd57e01 100644
 +OPTION(bool, big_decks, false) //BILEL&&YUGI v14: the old saved limits (60 and 15) were raised once
  OPTION(bool, alternative_phase_layout, false)
  OPTION(bool, topdown_view, false)
++OPTION(int, view_angle, 46) //BILEL&&YUGI v16: degrees, used when topdown_view is off
  OPTION(bool, keep_aspect_ratio, false)
-@@ -108,11 +111,11 @@ OPTION(uint8_t, maxImagesPerFrame, 50)
+ OPTION(bool, keep_cardinfo_aspect_ratio, false)
+ OPTION(bool, showFPS, true)
+@@ -108,11 +112,14 @@ OPTION(uint8_t, maxImagesPerFrame, 50)
  OPTION(uint8_t, imageLoadThreads, 4)
  OPTION(uint8_t, imageDownloadThreads, 8)
  OPTION(uint16_t, minMainDeckSize, 40)
 -OPTION(uint16_t, maxMainDeckSize, 60)
 +OPTION(uint16_t, maxMainDeckSize, 120)
  OPTION(uint16_t, minExtraDeckSize, 0)
- OPTION(uint16_t, maxExtraDeckSize, 15)
+-OPTION(uint16_t, maxExtraDeckSize, 15)
++OPTION(uint16_t, maxExtraDeckSize, 25)
++OPTION(bool, extra_25, false) //BILEL&&YUGI v16: the old saved limit (15) was raised once
++OPTION(bool, deck_stack, false) //v16: deck editor: the copies of a card together (x3)
++OPTION(int, deck_focus, 1) //v16: deck editor: the big deck (1 Main, 2 Extra, 3 Side)
  OPTION(uint16_t, minSideDeckSize, 0)
 -OPTION(uint16_t, maxSideDeckSize, 15)
 +OPTION(uint16_t, maxSideDeckSize, 120)
@@ -5365,7 +6549,7 @@ index ba93e42..bd57e01 100644
  OPTION(bool, native_keyboard, false)
  OPTION(bool, native_mouse, false)
 diff --git a/gframe/generic_duel.cpp b/gframe/generic_duel.cpp
-index 7741ffa..93b89cb 100644
+index 7741ffa..5702b40 100644
 --- a/gframe/generic_duel.cpp
 +++ b/gframe/generic_duel.cpp
 @@ -662,6 +662,13 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
@@ -5382,7 +6566,7 @@ index 7741ffa..93b89cb 100644
  	}
  	card_info.team = 1;
  	card_info.con = 1;
-@@ -687,6 +694,13 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
+@@ -687,6 +694,28 @@ void GenericDuel::TPResult(DuelPlayer* dp, uint8_t tp) {
  			OCG_DuelNewCard(pduel, &card_info);
  			last_replay.Write<uint32_t>(dueler.pdeck.extra[i]->code, false);
  		}
@@ -5393,10 +6577,25 @@ index 7741ffa..93b89cb 100644
 +				OCG_DuelNewCard(pduel, &card_info);
 +			}
 +		}
++	}
++	//BILEL&&YUGI v16: THE JUDGE. The host watches (he is not one of the players) and has a deck with the name NEUTRAL: these cards are the Neutral pile of this duel. Without a judge the rule script draws them at random
++	if(host_player && host_player->type >= players.home_size + players.opposing_size) {
++		Deck judge;
++		if(Utils::FileExists(EPRO_TEXT("./deck/NEUTRAL.ydk")) && DeckManager::LoadDeckFromFile(EPRO_TEXT("NEUTRAL"), judge)) {
++			card_info.team = 2;
++			card_info.duelist = 0;
++			card_info.loc = LOCATION_SIDE;
++			for(const auto* part : { &judge.main, &judge.extra, &judge.side }) {
++				for(const auto* c : *part) {
++					card_info.code = c->code;
++					OCG_DuelNewCard(pduel, &card_info);
++				}
++			}
++		}
  	}
  	last_replay.Write<uint32_t>(static_cast<uint32_t>(extracards.size()), false);
  	for (auto it = extracards.crbegin(), end = extracards.crend(); it != end; ++it) {
-@@ -847,6 +861,9 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+@@ -847,6 +876,9 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
  		case 1:
  		case 2:
  		case 3:
@@ -5406,17 +6605,19 @@ index 7741ffa..93b89cb 100644
  		case 5: {
  			SEND(cur_player[player]);
  			record = false;
-@@ -862,6 +879,9 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+@@ -862,6 +894,11 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
  			ResendToAll(cur_player[player]);
  			break;
  		}
 +		case 232: //BILEL&&YUGI: duel log
 +		case 230: //BILEL&&YUGI: places of the Pyramid cards (never a card number)
++		case 236: //BILEL&&YUGI v16: sealed and awakened cards (never a card number)
++		case 237: //BILEL&&YUGI v16: the Neutral pile (face-up for everybody)
 +		case 234: //BILEL&&YUGI v14: number of cards in the Side Decks
  		case 10:
  		case 201:
  		case 202:
-@@ -989,7 +1009,8 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+@@ -989,7 +1026,8 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
  			/*uint32_t code = */BufferIO::Read<uint32_t>(pbuf);
  			/*uint32_t controler = */BufferIO::Read<uint8_t>(pbuf);
  			uint8_t location = BufferIO::Read<uint8_t>(pbuf);
@@ -5426,7 +6627,7 @@ index 7741ffa..93b89cb 100644
  				SEND(nullptr);
  				ResendToAll();
  				packets_cache.push_back(packet);
-@@ -1039,6 +1060,31 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
+@@ -1039,6 +1077,31 @@ void GenericDuel::Sending(CoreUtils::Packet& packet, int& return_value, bool& re
  		packets_cache.push_back(packet);
  		break;
  	}
@@ -5458,7 +6659,7 @@ index 7741ffa..93b89cb 100644
  	case MSG_SET: {
  		BufferIO::Write<uint32_t>(pbuf, 0);
  		SEND(nullptr);
-@@ -1127,7 +1173,7 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
+@@ -1127,7 +1190,7 @@ void GenericDuel::AfterParsing(const CoreUtils::Packet& packet, [[maybe_unused]]
  	case MSG_SHUFFLE_HAND:
  	case MSG_DRAW: {
  		player = BufferIO::Read<uint8_t>(pbuf);
@@ -5485,7 +6686,7 @@ index 05354d8..419e4d5 100644
  	void RefreshExtra(uint8_t player, uint32_t flag = 0x381fff);
  	void RefreshLocation(uint8_t player, uint32_t flag, uint8_t location);
 diff --git a/gframe/materials.cpp b/gframe/materials.cpp
-index 4023b5e..ca2b027 100644
+index 4023b5e..0b628dc 100644
 --- a/gframe/materials.cpp
 +++ b/gframe/materials.cpp
 @@ -83,13 +83,14 @@ Materials::Materials() {
@@ -5505,7 +6706,7 @@ index 4023b5e..ca2b027 100644
  	//RScale speed duel
  	SetS3DVertex(vFieldSzone[0][1][0][7], 5.8f, 1.4f, 6.6f, 2.6f, 0, 1, 0, 0, 0, 0);
  	SetS3DVertex(vFieldSzone[1][1][0][7], 6.8f, 0.1f, 7.6f, 1.3f, 0, 1, 0, 0, 0, 0);
-@@ -140,17 +141,24 @@ Materials::Materials() {
+@@ -140,22 +141,30 @@ Materials::Materials() {
  	SetS3DVertex(vFieldSzone[1][1][1][5], 6.6f, -1.4f, 5.8f, -2.6f, 0, 1, 0, 0, 0, 0);
  	//LScale
  	SetS3DVertex(vFieldSzone[0][0][1][6], 7.7f, -1.4f, 6.9f, -2.6f, 0, 1, 0, 0, 0, 0);
@@ -5522,16 +6723,26 @@ index 4023b5e..ca2b027 100644
  	SetS3DVertex(vFieldSzone[0][1][1][7], 2.1f, -1.4f, 1.3f, -2.6f, 0, 1, 0, 0, 0, 0);
  	SetS3DVertex(vFieldSzone[1][1][1][7], 1.1f, -0.1f, 0.3f, -1.3f, 0, 1, 0, 0, 0, 0);
  
-+	SetS3DVertex(vSideDeck[0], 0.2f, 0.1f, 1.0f, 1.3f, 0, 1, 0, 0, 0, 0); //BILEL&&YUGI v14
-+	SetS3DVertex(vSideDeck[1], 7.7f, -0.1f, 6.9f, -1.3f, 0, 1, 0, 0, 0, 0);
++	SetS3DVertex(vSideDeck[0], 7.35f, 4.35f, 8.15f, 5.55f, 0, 1, 0, 0, 0, 0); //BILEL&&YUGI v14
++	SetS3DVertex(vSideDeck[1], 0.55f, -4.35f, -0.25f, -5.55f, 0, 1, 0, 0, 0, 0);
 +	//BILEL&&YUGI v15 [Bilel 2026-12-31, 2027-01-02]: on the level of the turn phases. At my left ONE Phase zone for both players, at my right the Neutral zone
 +	for(int p = 0; p < 2; ++p) {
 +		SetS3DVertex(vFieldSzone[1][0][p][6], -0.8f, -0.6f, 0.0f, 0.6f, 0, 1, 0, 0, 0, 0);
 +		SetS3DVertex(vFieldSzone[1][0][p][7], 7.9f, -0.6f, 8.7f, 0.6f, 0, 1, 0, 0, 0, 0);
 +	}
  	//conti_act
- 	vFieldContiAct[0][0].set(-0.8f, 0.1f, 0.0f);
- 	vFieldContiAct[0][1].set(0.0f, 0.1f, 0.0f);
+-	vFieldContiAct[0][0].set(-0.8f, 0.1f, 0.0f);
+-	vFieldContiAct[0][1].set(0.0f, 0.1f, 0.0f);
+-	vFieldContiAct[0][2].set(-0.8f, 1.3f, 0.0f);
+-	vFieldContiAct[0][3].set(0.0f, 1.3f, 0.0f);
++	//v16: between the Phase zone and the bottom of the margin (it was on the Phase zone: nobody could click it)
++	vFieldContiAct[0][0].set(-0.8f, 0.95f, 0.0f);
++	vFieldContiAct[0][1].set(0.0f, 0.95f, 0.0f);
++	vFieldContiAct[0][2].set(-0.8f, 1.95f, 0.0f);
++	vFieldContiAct[0][3].set(0.0f, 1.95f, 0.0f);
+ 	//conti_act speed
+ 	vFieldContiAct[1][0].set(0.3f, 0.1f, 0.0f);
+ 	vFieldContiAct[1][1].set(1.1f, 0.1f, 0.0f);
 diff --git a/gframe/materials.h b/gframe/materials.h
 index 5e5663c..57b1280 100644
 --- a/gframe/materials.h
@@ -5545,7 +6756,7 @@ index 5e5663c..57b1280 100644
  	irr::video::S3DVertex vArrow[40];
  	irr::video::SColor c2d[4];
 diff --git a/gframe/menu_handler.cpp b/gframe/menu_handler.cpp
-index a132e11..6ca770a 100644
+index a132e11..2b29c8a 100644
 --- a/gframe/menu_handler.cpp
 +++ b/gframe/menu_handler.cpp
 @@ -604,7 +604,7 @@ bool MenuHandler::OnEvent(const irr::SEvent& event) {
@@ -5562,15 +6773,25 @@ index a132e11..6ca770a 100644
  					mainGame->ebSideMax->setText(epro::to_wstring<int>(size.side.max).data());
  				};
 -				static constexpr DeckSizes ocg_deck_sizes{ {40,60}, {0,15}, {0,15} };
-+				static constexpr DeckSizes ocg_deck_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
++				static constexpr DeckSizes ocg_deck_sizes{ {40,MAX_BIG_DECK}, {0,MAX_EXTRA_DECK}, {0,MAX_BIG_DECK} };
  				static constexpr DeckSizes rush_deck_sizes{ {40,60}, {0,15}, {0,15} };
  				static constexpr DeckSizes speed_deck_sizes{ {20,30}, {0,6}, {0,6} };
  				static constexpr DeckSizes goat_deck_sizes{ {40,60}, {0,999}, {0,15} };
 diff --git a/gframe/menu_handler.h b/gframe/menu_handler.h
-index 7c7c9d2..6b56a83 100644
+index 7c7c9d2..0d383d0 100644
 --- a/gframe/menu_handler.h
 +++ b/gframe/menu_handler.h
-@@ -281,6 +281,7 @@ enum GUI {
+@@ -107,6 +107,9 @@ enum GUI {
+ 	BUTTON_LEAVE_GAME,
+ 	BUTTON_FIELD_ZOOM_IN,
+ 	BUTTON_FIELD_ZOOM_OUT,
++	BUTTON_FIELD_ANGLE_UP,
++	BUTTON_FIELD_ANGLE_DOWN,
++	BUTTON_RP,
+ 	BUTTON_FIELD_VIEW_ME,
+ 	BUTTON_FIELD_VIEW_OPP,
+ 	BUTTON_FIELD_VIEW_ALL,
+@@ -281,6 +284,7 @@ enum GUI {
  	CHECKBOX_IGNORE_OPPONENTS,
  	CHECKBOX_IGNORE_SPECTATORS,
  	CHECKBOX_QUICK_ANIMATION,
@@ -5579,7 +6800,7 @@ index 7c7c9d2..6b56a83 100644
  	CHECKBOX_NO_CHAIN_DELAY,
  	CHECKBOX_ALTERNATIVE_PHASE_LAYOUT,
 diff --git a/gframe/server_lobby.cpp b/gframe/server_lobby.cpp
-index 8b96310..3650b1b 100644
+index 8b96310..cfcee80 100644
 --- a/gframe/server_lobby.cpp
 +++ b/gframe/server_lobby.cpp
 @@ -137,7 +137,7 @@ void ServerLobby::FillOnlineRooms() {
@@ -5587,7 +6808,7 @@ index 8b96310..3650b1b 100644
  		roomListTable->setCellText(index, 7, room.started ? gDataManager->GetSysString(1986).data() : gDataManager->GetSysString(1987).data());
  
 -		static constexpr DeckSizes normal_sizes{ {40,60}, {0,15}, {0,15} };
-+		static constexpr DeckSizes normal_sizes{ {40,MAX_BIG_DECK}, {0,15}, {0,MAX_BIG_DECK} };
++		static constexpr DeckSizes normal_sizes{ {40,MAX_BIG_DECK}, {0,MAX_EXTRA_DECK}, {0,MAX_BIG_DECK} };
  
  		irr::video::SColor color;
  		if(room.started)
@@ -5612,7 +6833,7 @@ index 3b0ca49..47b71ed 100644
  	irr::gui::IGUICheckBox* chkKeepFieldRatio;
  	irr::gui::IGUICheckBox* chkKeepCardRatio;
 diff --git a/gframe/single_mode.cpp b/gframe/single_mode.cpp
-index f23180c..0786410 100644
+index f23180c..d35c850 100644
 --- a/gframe/single_mode.cpp
 +++ b/gframe/single_mode.cpp
 @@ -78,7 +78,7 @@ int SingleMode::SinglePlayThread(DuelOptions&& duelOptions) {
@@ -5624,7 +6845,7 @@ index f23180c..0786410 100644
  	is_continuing = false;
  	is_restarting = false;
  	auto rnd = Utils::GetRandomNumberGenerator();
-@@ -375,6 +375,14 @@ bool SingleMode::SinglePlayAnalyze(CoreUtils::Packet& packet) {
+@@ -375,6 +375,16 @@ bool SingleMode::SinglePlayAnalyze(CoreUtils::Packet& packet) {
  				analyze = player != 0;
  				break;
  			}
@@ -5636,6 +6857,8 @@ index f23180c..0786410 100644
 +			case 232: //BILEL&&YUGI: duel log
 +			case 230: //BILEL&&YUGI: places of the Pyramid cards
 +			case 234: //BILEL&&YUGI v14
++			case 236: //BILEL&&YUGI v16: seals
++			case 237: //BILEL&&YUGI v16: the Neutral pile
  			case 10:
  			case 200:
  			case 201:
