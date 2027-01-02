@@ -118,7 +118,7 @@ jobs:
       - name: Keep the client file
         uses: actions/upload-artifact@v4
         with:
-          name: BilelYugi-client-lead-v15
+          name: BilelYugi-client-lead-v16
           path: |
             edopro/bin/**/ygoprodll.exe
           if-no-files-found: error
